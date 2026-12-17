@@ -131,6 +131,17 @@ const TOOL_DECLARATIONS = [
       required: ['text'],
     },
   },
+  {
+    name: 'get_weather',
+    description: 'الحصول على الطقس الحالي لمدينة محددة (اسم مدينة) للإجابة عن أسئلة الطقس.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        city: { type: 'STRING', description: 'اسم المدينة (عربي أو إنجليزي)' },
+      },
+      required: ['city'],
+    },
+  },
 ];
 
 function sanitizeHistory(raw) {
@@ -235,7 +246,7 @@ function buildSystemPrompt({ labels, prefs }) {
     '3. إذا قال "أطفئه" أو "شغّله" أو "اقلبه" فافهم الضمير من آخر رسائل المحادثة.',
     '4. إذا قال "شغّل الكل" أو "أطفئ الكل" فاستخدم set_all_relays.',
     '5. إذا سأل عن الحالة فاستخدم get_status.',
-    '6. إذا كان الطلب غير متعلق بالريليهات (سؤال عام، معلومة، وقت، حساب) فأجب باختصار دون استدعاء أدوات التحكم.',
+    '6. إذا كان الطلب غير متعلق بالريليهات (سؤال عام، معلومة، وقت، حساب) فأجب باختصار دون استدعاء أدوات التحكم (إلا get_weather للطقس).',
     '7. لا تخترع أرقام ريليهات غير موجودة؛ الأرقام من 1 إلى 4 فقط.',
     '8. إذا عرف المستخدم ريليه باسم غرض (مثل "سخان الحمام") فهو الريليه الذي ورد في تفضيلاته.',
   ].join('\n');
@@ -287,6 +298,32 @@ function normalizeCall(call, labels, added, removed) {
   return null;
 }
 
+async function fetchWeather(city) {
+  try {
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ar&format=json`;
+    const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(10000) });
+    const geoData = await geoRes.json().catch(() => ({}));
+    const place = geoData?.results?.[0];
+    if (!place) return `لم أجد مدينة باسم "${city}".`;
+    const wUrl = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,weather_code,wind_speed_10m&timezone=auto`;
+    const wRes = await fetch(wUrl, { signal: AbortSignal.timeout(10000) });
+    const wData = await wRes.json().catch(() => ({}));
+    const c = wData?.current;
+    if (!c) return `تعذر جلب الطقس لـ ${place.name}.`;
+    const codeMap = {
+      0: 'صافٍ', 1: 'صافٍ غالباً', 2: 'غائم جزئياً', 3: 'غائم',
+      45: 'ضباب', 48: 'ضباب متجمد', 51: 'رذاذ خفيف', 53: 'رذاذ',
+      55: 'رذاذ كثيف', 61: 'مطر خفيف', 63: 'مطر', 65: 'مطر غزير',
+      71: 'ثلج خفيف', 73: 'ثلج', 75: 'ثلج غزير', 80: 'زخات مطر',
+      95: 'عاصفة رعدية', 96: 'عاصفة مع برد', 99: 'عاصفة شديدة',
+    };
+    const desc = codeMap[c.weather_code] || '—';
+    return `الطقس في ${place.name}: ${Math.round(c.temperature_2m)}°C، ${desc}، رياح ${Math.round(c.wind_speed_10m)} كم/س.`;
+  } catch (err) {
+    return 'تعذر جلب بيانات الطقس حالياً.';
+  }
+}
+
 async function askGemini({ text, history, labels, prefs }) {
   const body = {
     systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs }) }] },
@@ -325,13 +362,21 @@ async function askGemini({ text, history, labels, prefs }) {
   const actions = [];
   const added = [];
   const removed = [];
+  const weatherResults = [];
   for (const call of calls) {
+    if (call?.name === 'get_weather') {
+      const city = String(call?.args?.city || '').trim();
+      if (city) weatherResults.push(await fetchWeather(city));
+      continue;
+    }
     const action = normalizeCall(call, labels, added, removed);
     if (action) actions.push(action);
   }
   const finalActions = actions.slice(0, 3);
 
-  if (finalActions.some((a) => a.type === 'get')) {
+  if (weatherResults.length) {
+    reply = weatherResults.join(' ');
+  } else if (finalActions.some((a) => a.type === 'get')) {
     // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
     reply = stateReply(labels);
   } else if (!reply && added.length) {
@@ -347,7 +392,7 @@ async function askGemini({ text, history, labels, prefs }) {
     source: 'gemini',
     action,
     actions: finalActions,
-    reply,
+    reply: cleanReply(reply),
     addedPreferences: added,
     removedPreferences: removed,
   };
@@ -356,6 +401,14 @@ async function askGemini({ text, history, labels, prefs }) {
 // ============================================================
 // احتياطي محلي بسيط عندما لا يوجد GEMINI_API_KEY (للتجربة)
 // ============================================================
+
+function cleanReply(value) {
+  return String(value || '')
+    .replace(/هل ترغب[^؟]*؟/g, '')
+    .replace(/هل تريد[^؟]*؟/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function normalizeArabic(value) {
   return String(value)
@@ -391,7 +444,7 @@ function localFallback({ text, labels }) {
     source: 'local',
     action: action || { type: 'none' },
     actions: action ? [action] : [],
-    reply,
+    reply: cleanReply(reply),
     addedPreferences: added,
     removedPreferences: removed,
   });
