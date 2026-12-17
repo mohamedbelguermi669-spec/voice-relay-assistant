@@ -588,6 +588,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   const prefs = listPreferences();
 
   // اختصار: طقس (لا نعتمد على استدعاء أداة Gemini)
+  console.log('[ai] text:', JSON.stringify(text));
   const weatherMatch = text.match(/(?:الطقس|الجو|الحرارة|طقس)\s*(?:في|بـ|ب)?\s*(.+)/);
   if (weatherMatch && /طقس|جو|حرارة/.test(text)) {
     console.log('[weather] city candidate:', JSON.stringify(weatherMatch[1]));
