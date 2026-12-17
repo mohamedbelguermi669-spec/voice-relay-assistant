@@ -405,8 +405,7 @@ async function askGemini({ text, history, labels, prefs }) {
 
 function cleanReply(value) {
   return String(value || '')
-    .replace(/هل ترغب[^؟]*؟/g, '')
-    .replace(/هل تريد[^؟]*؟/g, '')
+    .replace(/هل[^؟]*؟/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -587,6 +586,16 @@ app.post('/api/ai', requireAuth, async (req, res) => {
     }
   }
   const prefs = listPreferences();
+
+  // اختصار: طقس (لا نعتمد على استدعاء أداة Gemini)
+  const weatherMatch = text.match(/(?:الطقس|الجو|الحرارة|طقس)\s*(?:في|بـ|ب)?\s*(.+)/);
+  if (weatherMatch && /طقس|جو|حرارة/.test(text)) {
+    const city = weatherMatch[1].trim().replace(/[؟?!.]/g, '').trim();
+    if (city) {
+      const reply = await fetchWeather(city);
+      return res.json({ ok: true, source: 'weather', action: { type: 'none' }, actions: [], reply, addedPreferences: [], removedPreferences: [] });
+    }
+  }
 
   try {
     const result = GEMINI_API_KEY
