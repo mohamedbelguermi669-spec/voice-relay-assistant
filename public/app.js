@@ -471,6 +471,20 @@ function toast(message) {
 // ============================================================
 // النطق بالعربية
 // ============================================================
+// تمكين الصوت على الأجهزة (خاصة iOS/Android) عبر نطق فارغ عند أول تفاعل
+let speechUnlocked = false;
+function unlockSpeech() {
+  if (speechUnlocked || !('speechSynthesis' in window)) return;
+  try {
+    const u = new SpeechSynthesisUtterance('');
+    u.volume = 0;
+    window.speechSynthesis.speak(u);
+    speechUnlocked = true;
+  } catch {
+    // تجاهل
+  }
+}
+
 function speak(text) {
   if (!text) return;
   if (nativeSpeech) {
@@ -483,16 +497,41 @@ function speak(text) {
   }
   if (!('speechSynthesis' in window)) return;
   try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'ar-SA';
-    utterance.rate = 1;
-    utterance.pitch = 1;
-    const voices = window.speechSynthesis.getVoices() || [];
-    const arabicVoice =
-      voices.find((v) => /^ar([-_]|$)/i.test(v.lang)) || voices.find((v) => /arab/i.test(v.name));
-    if (arabicVoice) utterance.voice = arabicVoice;
-    window.speechSynthesis.speak(utterance);
+    const synth = window.speechSynthesis;
+    synth.resume();
+    synth.cancel();
+    const doSpeak = (voices) => {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'ar-SA';
+      utterance.rate = 1;
+      utterance.pitch = 1;
+      utterance.volume = 1;
+      const arabicVoice =
+        (voices || []).find((v) => /^ar([-_]|$)/i.test(v.lang)) ||
+        (voices || []).find((v) => /arab/i.test(v.name || '')) ||
+        (voices || []).find((v) => /ar/i.test(v.lang || ''));
+      if (arabicVoice) utterance.voice = arabicVoice;
+      synth.speak(utterance);
+    };
+    const voices = synth.getVoices();
+    if (voices && voices.length) {
+      doSpeak(voices);
+    } else {
+      let done = false;
+      const handler = () => {
+        if (done) return;
+        done = true;
+        synth.removeEventListener('voiceschanged', handler);
+        doSpeak(synth.getVoices());
+      };
+      synth.addEventListener('voiceschanged', handler);
+      setTimeout(() => {
+        if (done) return;
+        done = true;
+        synth.removeEventListener('voiceschanged', handler);
+        doSpeak(synth.getVoices());
+      }, 1500);
+    }
   } catch {
     // بعض المتصفحات تمنع النطق بدون تفاعل
   }
@@ -672,6 +711,7 @@ function startListening() {
 }
 
 micBtn.addEventListener('click', () => {
+  unlockSpeech();
   if (!supportsVoice) {
     showVoiceUnsupported();
     return;
@@ -799,6 +839,7 @@ document.querySelectorAll('[data-quick]').forEach((button) => {
 });
 
 function quickCommand(kind) {
+  unlockSpeech();
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     toast('غير متصل بالسيرفر، انتظر إعادة الاتصال');
     return;
