@@ -471,6 +471,15 @@ function toast(message) {
 // ============================================================
 // النطق بالعربية
 // ============================================================
+// كشف عاطفة بسيطة من النص لضبط نبرة الصوت
+function detectEmotion(text) {
+  const t = String(text || '');
+  if (/خط[أا]|تعذّر|تعذر|فشل|خطأ|غير متصل|لم أفهم|لم أسمع/.test(t)) return { pitch: 0.85, rate: 0.9 };
+  if (/تم |نجح|شكرا|مرحبا|أهلا|جاهز/.test(t)) return { pitch: 1.15, rate: 1.05 };
+  if (/\؟/.test(t)) return { pitch: 1.05, rate: 1.0 };
+  return { pitch: 1.0, rate: 1.0 };
+}
+
 // تمكين الصوت على الأجهزة (خاصة iOS/Android) عبر نطق فارغ عند أول تفاعل
 let speechUnlocked = false;
 function unlockSpeech() {
@@ -485,11 +494,12 @@ function unlockSpeech() {
   }
 }
 
-function speak(text) {
+function speak(text, emotion) {
   if (!text) return;
+  const emo = emotion || detectEmotion(text);
   if (nativeSpeech) {
     try {
-      const result = nativeSpeech.speak({ text, language: 'ar-SA' });
+      const result = nativeSpeech.speak({ text, language: 'ar-SA', pitch: emo.pitch, rate: emo.rate });
       if (result && typeof result.then === 'function') {
         result.catch(() => {
           // fallback handled below is not reachable here; try web speech
@@ -519,8 +529,8 @@ function speak(text) {
       const doSpeak = (vs) => {
         const utterance = new SpeechSynthesisUtterance(text);
         utterance.lang = 'ar-SA';
-        utterance.rate = 1;
-        utterance.pitch = 1;
+        utterance.rate = emo.rate;
+        utterance.pitch = emo.pitch;
         utterance.volume = 1;
         const arabicVoice =
           (vs || []).find((v) => /^ar([-_]|$)/i.test(v.lang || '')) ||

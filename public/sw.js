@@ -2,7 +2,7 @@
 // الاستراتيجية: الشبكة أولاً ثم الذاكرة (network-first) حتى تصل التحديثات دائماً،
 // ومع ذلك تفتح الصفحة بدون إنترنت من الذاكرة.
 
-const CACHE_NAME = 'voice-assistant-v5';
+const CACHE_NAME = 'voice-assistant-v6';
 const APP_SHELL = [
   '/',
   '/index.html',

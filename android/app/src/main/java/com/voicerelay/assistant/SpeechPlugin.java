@@ -213,6 +213,10 @@ public class SpeechPlugin extends Plugin {
         try {
             if (ttsReady) {
                 tts.setLanguage(new Locale("ar", "SA"));
+                float pitch = (float) call.getDouble("pitch", 1.0);
+                float rate = (float) call.getDouble("rate", 1.0);
+                tts.setPitch(pitch);
+                tts.setSpeechRate(rate);
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "voice-assistant");
             }
         } catch (Exception ignored) {
