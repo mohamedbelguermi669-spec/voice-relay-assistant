@@ -1,0 +1,28 @@
+{
+  "name": "voice-relay-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "مساعد صوتي عربي للتحكم في 4 ريليهات عبر ESP32 — Node.js + Express + WebSocket + Gemini + PWA",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "icons": "node scripts/generate-icons.mjs",
+    "cap:sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "sharp": "^0.35.6"
+  }
+}

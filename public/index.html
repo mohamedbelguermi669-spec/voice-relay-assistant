@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#070b1a" />
+    <meta name="description" content="مساعد صوتي ذكي للتحكم في 4 ريليهات عبر ESP32" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="المساعد الصوتي" />
+    <title>المساعد الصوتي</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="bg-glow" aria-hidden="true"></div>
+
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <img class="brand-icon" src="/icons/logo-mark.png" alt="" width="42" height="42" />
+          <div class="brand-text">
+            <h1>المساعد الصوتي</h1>
+            <p>تحكّم منزلي ذكي</p>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button id="prefsBtn" class="icon-btn" type="button" aria-label="التفضيلات المحفوظة" title="التفضيلات">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6h9M17 6h3M4 12h4M12 12h8M4 18h10M18 18h2" />
+              <circle cx="15" cy="6" r="2" fill="#0b1026" />
+              <circle cx="10" cy="12" r="2" fill="#0b1026" />
+              <circle cx="16" cy="18" r="2" fill="#0b1026" />
+            </svg>
+          </button>
+          <button id="settingsBtn" class="icon-btn" type="button" aria-label="الإعدادات" title="الإعدادات">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <div class="conn" id="connPill" data-status="connecting" aria-live="polite">
+            <span class="conn-dot"></span>
+            <span id="connText">جارٍ الاتصال</span>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        <section class="assistant glass" aria-label="المساعد الصوتي">
+          <div class="mic-area">
+            <button id="micBtn" class="mic" type="button" aria-label="اضغط للتحدث" aria-pressed="false">
+              <span class="mic-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2.5" width="6" height="11" rx="3" />
+                  <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+                  <path d="M12 17.5V21" />
+                  <path d="M8.5 21h7" />
+                </svg>
+              </span>
+            </button>
+            <p id="micHint" class="mic-hint">اضغط على الميكروفون وقل أمرك</p>
+          </div>
+
+          <div class="bubble" id="bubble" aria-live="polite">
+            <div class="bubble-row user">
+              <span class="who">أنت</span>
+              <p id="userText">قل: شغّل إضاءة المطبخ</p>
+            </div>
+            <div class="bubble-row ai">
+              <span class="who">المساعد</span>
+              <p id="aiText">أنا جاهز. اضغط الميكروفون وتحدّث بالأمر.</p>
+            </div>
+          </div>
+
+          <div class="assistant-foot">
+            <span id="aiState" class="ai-state"></span>
+            <button id="clearChatBtn" class="text-btn" type="button">مسح المحادثة</button>
+          </div>
+        </section>
+
+        <section class="relays-section" aria-label="الريليهات">
+          <div class="section-head">
+            <h2>الريليهات</h2>
+            <span id="relaySummary" class="section-note"></span>
+          </div>
+          <div class="relay-grid" id="relayGrid"></div>
+        </section>
+
+        <section class="quick" aria-label="أوامر سريعة">
+          <button class="quick-btn on" type="button" data-quick="all-on">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+            </svg>
+            شغّل الكل
+          </button>
+          <button class="quick-btn off" type="button" data-quick="all-off">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v9" />
+              <path d="M6.3 6.8a8 8 0 1 0 11.4 0" />
+            </svg>
+            أطفئ الكل
+          </button>
+          <button class="quick-btn info" type="button" data-quick="status">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.2 1-1.2 2" />
+              <circle cx="12" cy="17.2" r="0.6" fill="currentColor" />
+            </svg>
+            ما الحالة؟
+          </button>
+        </section>
+      </main>
+    </div>
+
+    <footer class="bottombar glass" id="espBar">
+      <span class="dot" id="espDot"></span>
+      <span id="espText">ESP32: غير متصل</span>
+      <span class="spacer"></span>
+      <span id="updatedText" class="muted small"></span>
+    </footer>
+
+    <!-- نافذة التفضيلات -->
+    <div class="modal" id="prefsModal" hidden>
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel glass" role="dialog" aria-modal="true" aria-labelledby="prefsTitle">
+        <div class="modal-head">
+          <h2 id="prefsTitle">التفضيلات المحفوظة</h2>
+          <button class="icon-btn small" type="button" data-close aria-label="إغلاق">×</button>
+        </div>
+        <p class="modal-desc">
+          أسماء وأغراض ذكرتها للمساعد. تُحفظ على الهاتف وعلى السيرفر وتُرسل مع كل طلب.
+        </p>
+        <ul id="prefsList" class="prefs-list"></ul>
+        <div class="modal-actions">
+          <button id="clearPrefsBtn" class="btn ghost" type="button">حذف الكل</button>
+          <button class="btn primary" type="button" data-close>إغلاق</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- نافذة الإعدادات -->
+    <div class="modal" id="settingsModal" hidden>
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel glass" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+        <div class="modal-head">
+          <h2 id="settingsTitle">الإعدادات</h2>
+          <button class="icon-btn small" type="button" data-close aria-label="إغلاق">×</button>
+        </div>
+        <p class="modal-desc">
+          في المتصفح اترك عنوان السيرفر فارغاً. في تطبيق أندرويد أدخل رابط Render هنا. وأدخل نفس <code>TOKEN</code> المضبوط في السيرفر. تُحفظ القيم على هذا الجهاز فقط.
+        </p>
+        <p id="settingsError" class="form-error" hidden></p>
+        <label class="field">
+          <span>عنوان السيرفر (لتطبيق أندرويد)</span>
+          <input id="serverInput" type="url" dir="ltr" autocomplete="off" spellcheck="false" placeholder="https://your-app.onrender.com" />
+        </label>
+        <label class="field">
+          <span>رمز الدخول (TOKEN)</span>
+          <input id="tokenInput" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="اتركه فارغاً إذا لم تضبط TOKEN" />
+        </label>
+        <div class="modal-actions">
+          <button class="btn ghost" type="button" data-close>إلغاء</button>
+          <button id="saveTokenBtn" class="btn primary" type="button">حفظ وإعادة الاتصال</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,1085 @@
+// app.js — واجهة الهاتف: WebSocket + الصوت + الذاكرة المحلية + PWA
+
+// ============================================================
+// إعدادات الريليهات: عدّل الأسماء والغرف من هنا فقط
+// ============================================================
+const RELAYS = [
+  { id: 1, name: 'إضاءة الصالة', room: 'الصالة', icon: 'bulb' },
+  { id: 2, name: 'إضاءة المطبخ', room: 'المطبخ', icon: 'bulb' },
+  { id: 3, name: 'سخان الحمام', room: 'الحمام', icon: 'heater' },
+  { id: 4, name: 'مروحة الغرفة', room: 'غرفة النوم', icon: 'fan' },
+];
+
+const ICONS = {
+  bulb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1.1 2.1h4.8c.1-.9.5-1.6 1.1-2.1A6 6 0 0 0 12 3z"/></svg>`,
+  heater: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c1.8 2.2 2.8 3.9 2.8 5.6A2.8 2.8 0 0 1 12 11.4a2.8 2.8 0 0 1-2.8-2.8C9.2 6.9 10.2 5.2 12 3z"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 17h8"/></svg>`,
+  fan: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-3 1-6 3.2-6 1.5 0 2.3 1.3 2.3 2.5C17.5 8.5 15 10 12 10z"/><path d="M14 12c3 0 6 1 6 3.2 0 1.5-1.3 2.3-2.5 2.3-1.9 0-3.5-2.5-3.5-5.5z"/><path d="M12 14c0 3-1 6-3.2 6-1.5 0-2.3-1.3-2.3-2.5C6.5 15.5 9 14 12 14z"/><path d="M10 12c-3 0-6-1-6-3.2 0-1.5 1.3-2.3 2.5-2.3C8.5 6.5 10 9 10 12z"/></svg>`,
+};
+
+const KEYS = {
+  token: 'sami.token',
+  server: 'sami.server',
+  deviceId: 'sami.deviceId',
+  history: 'sami.history',
+  prefs: 'sami.prefs',
+};
+
+const HISTORY_LIMIT = 10;
+const PREFS_LIMIT = 100;
+
+// ============================================================
+// عناصر الصفحة
+// ============================================================
+const $ = (id) => document.getElementById(id);
+
+const connPill = $('connPill');
+const connText = $('connText');
+const micBtn = $('micBtn');
+const micHint = $('micHint');
+const userEl = $('userText');
+const aiEl = $('aiText');
+const aiState = $('aiState');
+const clearChatBtn = $('clearChatBtn');
+const relayGrid = $('relayGrid');
+const relaySummary = $('relaySummary');
+const espDot = $('espDot');
+const espText = $('espText');
+const updatedText = $('updatedText');
+const prefsBtn = $('prefsBtn');
+const settingsBtn = $('settingsBtn');
+const prefsModal = $('prefsModal');
+const prefsList = $('prefsList');
+const clearPrefsBtn = $('clearPrefsBtn');
+const settingsModal = $('settingsModal');
+const settingsError = $('settingsError');
+const serverInput = $('serverInput');
+const tokenInput = $('tokenInput');
+const saveTokenBtn = $('saveTokenBtn');
+const toastEl = $('toast');
+
+// في تطبيق أندرويد (Capacitor) نستخدم الإضافة الأصلية SpeechPlugin،
+// وفي المتصفح نستخدم SpeechRecognition.
+const Cap = window.Capacitor;
+const isNative = Boolean(Cap && typeof Cap.isNativePlatform === 'function' && Cap.isNativePlatform());
+const nativeSpeech = isNative && Cap.Plugins && Cap.Plugins.Speech ? Cap.Plugins.Speech : null;
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+const supportsVoice = Boolean(nativeSpeech || SpeechRecognitionCtor);
+const BASE_HINT = supportsVoice ? 'اضغط على الميكروفون وقل أمرك' : 'الصوت غير مدعوم هنا — استخدم الأزرار';
+
+// ============================================================
+// الحالة العامة
+// ============================================================
+const state = {
+  relays: RELAYS.map(() => false),
+  esp32Online: false,
+  esp32Count: 0,
+  processing: false,
+  listening: false,
+  wsStatus: 'connecting', // connected | connecting | offline
+};
+
+let ws = null;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+let tokenDialogShown = false;
+let pendingAction = null;
+
+// ============================================================
+// التخزين المحلي: الرمز، رقم الجهاز، المحادثة، التفضيلات
+// ============================================================
+function getToken() {
+  return localStorage.getItem(KEYS.token) || '';
+}
+
+// عنوان السيرفر: فارغ في المتصفح (نفس الأصل)، ويُضبط في تطبيق أندرويد
+function getServerBase() {
+  const raw = (localStorage.getItem(KEYS.server) || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^\s/]+/i.test(raw) ? raw : '';
+}
+
+function apiUrl(url) {
+  const base = getServerBase();
+  if (!base || !url.startsWith('/')) return url;
+  return base + url;
+}
+
+function getDeviceId() {
+  let id = localStorage.getItem(KEYS.deviceId);
+  if (!id) {
+    id = 'phone-' + Math.random().toString(36).slice(2, 8);
+    localStorage.setItem(KEYS.deviceId, id);
+  }
+  return id;
+}
+
+function loadHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KEYS.history) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim())
+      .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 600), ts: m.ts || Date.now() }))
+      .slice(-HISTORY_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory() {
+  try {
+    localStorage.setItem(KEYS.history, JSON.stringify(history.slice(-HISTORY_LIMIT)));
+  } catch {
+    // التخزين ممتلئ أو معطل
+  }
+}
+
+let history = loadHistory();
+
+function pushHistory(role, text) {
+  history.push({ role, text, ts: Date.now() });
+  history = history.slice(-HISTORY_LIMIT);
+  saveHistory();
+}
+
+function loadPrefs() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KEYS.prefs) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((p) => p && typeof p.text === 'string' && p.text.trim())
+      .map((p) => ({ id: p.id || null, text: p.text.trim().slice(0, 200), createdAt: p.createdAt || null }))
+      .slice(0, PREFS_LIMIT);
+  } catch {
+    return [];
+  }
+}
+
+function savePrefs() {
+  try {
+    localStorage.setItem(KEYS.prefs, JSON.stringify(prefs.slice(0, PREFS_LIMIT)));
+  } catch {
+    // تجاهل
+  }
+}
+
+let prefs = loadPrefs();
+
+function mergePrefs(items) {
+  let changed = false;
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item.text !== 'string') continue;
+    const text = item.text.replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!text) continue;
+    const existing = prefs.find((p) => p.text === text);
+    if (existing) {
+      if (item.id && existing.id !== item.id) {
+        existing.id = item.id;
+        changed = true;
+      }
+    } else {
+      prefs.push({ id: item.id || null, text, createdAt: item.createdAt || null });
+      changed = true;
+    }
+  }
+  if (changed) {
+    prefs = prefs.slice(-PREFS_LIMIT);
+    savePrefs();
+    renderPrefs();
+  }
+}
+
+// ============================================================
+// طلبات REST
+// ============================================================
+async function api(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.body) headers['content-type'] = 'application/json';
+  const token = getToken();
+  if (token) headers['x-token'] = token;
+  const response = await fetch(apiUrl(url), { ...options, headers });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // ليست JSON
+  }
+  if (!response.ok) {
+    const error = new Error(data?.error || `خطأ ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+// ============================================================
+// WebSocket: اتصال، إعادة اتصال تلقائية، واستقبال الحالة
+// ============================================================
+function setConnStatus(status) {
+  state.wsStatus = status;
+  connPill.dataset.status = status;
+  connText.textContent = status === 'connected' ? 'متصل' : status === 'connecting' ? 'جارٍ الاتصال' : 'غير متصل';
+}
+
+function wsUrl() {
+  const params = new URLSearchParams({ device: getDeviceId() });
+  const token = getToken();
+  if (token) params.set('token', token);
+
+  const base = getServerBase();
+  if (base) {
+    try {
+      const url = new URL(base);
+      const wsProtocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      const prefix = url.pathname.replace(/\/+$/, '');
+      return `${wsProtocol}//${url.host}${prefix}/ws/phone?${params.toString()}`;
+    } catch {
+      // تجاهل والعودة إلى نفس الأصل
+    }
+  }
+
+  const protocol = location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${protocol}://${location.host}/ws/phone?${params.toString()}`;
+}
+
+function connectWS() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+  // تطبيق أندرويد يحتاج عنوان السيرفر أولاً
+  if (isNative && !getServerBase()) {
+    setConnStatus('offline');
+    return;
+  }
+
+  setConnStatus('connecting');
+
+  let socket;
+  try {
+    socket = new WebSocket(wsUrl());
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+  ws = socket;
+
+  socket.onopen = () => {
+    if (ws !== socket) return;
+    reconnectAttempt = 0;
+    setConnStatus('connected');
+    safeSend({ type: 'get' });
+    if (pendingAction) {
+      const action = pendingAction;
+      pendingAction = null;
+      executeAction(action);
+    }
+  };
+
+  socket.onmessage = (event) => {
+    if (ws !== socket) return;
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (msg && msg.type === 'state') applyServerState(msg);
+  };
+
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
+    scheduleReconnect();
+  };
+
+  socket.onerror = () => {
+    try {
+      socket.close();
+    } catch {
+      // تجاهل
+    }
+  };
+}
+
+function scheduleReconnect() {
+  reconnectAttempt += 1;
+  const offline = navigator.onLine === false || reconnectAttempt >= 4;
+  setConnStatus(offline ? 'offline' : 'connecting');
+
+  // إذا تكرر الفشل، تحقق هل السبب رمز الدخول
+  if (reconnectAttempt === 2) checkAuthOnce();
+
+  const delay = Math.min(15000, 800 * 2 ** Math.min(reconnectAttempt, 4));
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connectWS, delay);
+}
+
+function reconnectNow() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  reconnectAttempt = 0;
+  if (ws) {
+    const old = ws;
+    ws = null;
+    try {
+      old.close();
+    } catch {
+      // تجاهل
+    }
+  }
+  connectWS();
+}
+
+async function checkAuthOnce() {
+  if (tokenDialogShown) return;
+  try {
+    await api('/api/preferences');
+  } catch (err) {
+    if (err.status === 401) {
+      tokenDialogShown = true;
+      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+    }
+  }
+}
+
+function safeSend(payload) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applyServerState(msg) {
+  if (Array.isArray(msg.relays) && msg.relays.length >= RELAYS.length) {
+    state.relays = msg.relays.slice(0, RELAYS.length).map(Boolean);
+  }
+  state.esp32Online = Boolean(msg.esp32Online);
+  state.esp32Count = Array.isArray(msg.esp32Devices) ? msg.esp32Devices.length : state.esp32Online ? 1 : 0;
+  updateRelayCards();
+  updateEspUI(msg.updatedAt);
+}
+
+// ============================================================
+// عرض الريليهات
+// ============================================================
+function buildRelayCards() {
+  relayGrid.innerHTML = '';
+  for (const relay of RELAYS) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'relay-card glass';
+    card.dataset.relay = String(relay.id);
+    card.setAttribute('aria-pressed', 'false');
+    card.setAttribute('aria-label', `${relay.name} — ${relay.room}`);
+
+    const top = document.createElement('span');
+    top.className = 'relay-top';
+    const icon = document.createElement('span');
+    icon.className = 'relay-icon';
+    icon.innerHTML = ICONS[relay.icon] || ICONS.bulb;
+    const led = document.createElement('span');
+    led.className = 'relay-led';
+    top.append(icon, led);
+
+    const name = document.createElement('span');
+    name.className = 'relay-name';
+    name.textContent = relay.name;
+    const room = document.createElement('span');
+    room.className = 'relay-room';
+    room.textContent = relay.room;
+
+    const bottom = document.createElement('span');
+    bottom.className = 'relay-bottom';
+    const sw = document.createElement('span');
+    sw.className = 'switch';
+    const knob = document.createElement('span');
+    knob.className = 'knob';
+    sw.appendChild(knob);
+    const status = document.createElement('span');
+    status.className = 'relay-state';
+    bottom.append(sw, status);
+
+    card.append(top, name, room, bottom);
+    relayGrid.appendChild(card);
+  }
+  updateRelayCards();
+}
+
+function updateRelayCards() {
+  const cards = relayGrid.querySelectorAll('[data-relay]');
+  cards.forEach((card) => {
+    const id = Number(card.dataset.relay);
+    const on = Boolean(state.relays[id - 1]);
+    card.classList.toggle('on', on);
+    card.setAttribute('aria-pressed', String(on));
+    const sw = card.querySelector('.switch');
+    if (sw) sw.classList.toggle('on', on);
+    const status = card.querySelector('.relay-state');
+    if (status) status.textContent = on ? 'قيد التشغيل' : 'متوقف';
+  });
+  const onCount = state.relays.filter(Boolean).length;
+  relaySummary.textContent = `${onCount} من ${RELAYS.length} قيد التشغيل`;
+}
+
+function updateEspUI(updatedAt) {
+  espDot.classList.toggle('online', state.esp32Online);
+  espDot.classList.toggle('offline', !state.esp32Online);
+  const count = state.esp32Count || (state.esp32Online ? 1 : 0);
+  espText.textContent = state.esp32Online
+    ? `ESP32 متصل${count > 1 ? ` (${count} أجهزة)` : ''}`
+    : 'ESP32 غير متصل';
+  if (updatedAt) {
+    const date = new Date(updatedAt);
+    if (!Number.isNaN(date.getTime())) {
+      updatedText.textContent = `آخر تحديث ${date.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })}`;
+    }
+  }
+}
+
+function stateSummary() {
+  return RELAYS.map((r) => `${r.name} ${state.relays[r.id - 1] ? 'قيد التشغيل' : 'متوقف'}`).join('، ');
+}
+
+// ============================================================
+// فقاعة النص والإشعارات
+// ============================================================
+function setBubble(userText, aiText) {
+  if (userText !== undefined && userText !== null) userEl.textContent = userText;
+  if (aiText !== undefined && aiText !== null) aiEl.textContent = aiText;
+}
+
+function restoreBubble() {
+  if (!history.length) return;
+  const lastAssistant = [...history].reverse().find((m) => m.role === 'assistant');
+  const lastUser = [...history].reverse().find((m) => m.role === 'user');
+  if (lastUser && lastAssistant) setBubble(lastUser.text, lastAssistant.text);
+}
+
+let toastTimer = null;
+function toast(message) {
+  if (!message) return;
+  toastEl.textContent = message;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3200);
+}
+
+// ============================================================
+// النطق بالعربية
+// ============================================================
+function speak(text) {
+  if (!text) return;
+  if (nativeSpeech) {
+    try {
+      nativeSpeech.speak({ text, language: 'ar-SA' });
+      return;
+    } catch {
+      // المتابعة إلى speechSynthesis
+    }
+  }
+  if (!('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'ar-SA';
+    utterance.rate = 1;
+    utterance.pitch = 1;
+    const voices = window.speechSynthesis.getVoices() || [];
+    const arabicVoice =
+      voices.find((v) => /^ar([-_]|$)/i.test(v.lang)) || voices.find((v) => /arab/i.test(v.name));
+    if (arabicVoice) utterance.voice = arabicVoice;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    // بعض المتصفحات تمنع النطق بدون تفاعل
+  }
+}
+
+if ('speechSynthesis' in window) {
+  try {
+    window.speechSynthesis.getVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', () => window.speechSynthesis.getVoices());
+  } catch {
+    // تجاهل
+  }
+}
+
+// ============================================================
+// التعرف على الصوت (SpeechRecognition عربي)
+// ============================================================
+let recognition = null;
+let recognitionFailed = false;
+
+function updateMicHint() {
+  if (!supportsVoice) {
+    micHint.textContent = BASE_HINT;
+    return;
+  }
+  if (state.listening) micHint.textContent = 'أستمع إليك... اضغط مرة أخرى للإيقاف';
+  else if (state.processing) micHint.textContent = 'جارٍ فهم الأمر...';
+  else micHint.textContent = BASE_HINT;
+}
+
+function setListeningUI(on) {
+  state.listening = on;
+  micBtn.classList.toggle('listening', on);
+  micBtn.setAttribute('aria-pressed', String(on));
+  updateMicHint();
+}
+
+function showVoiceUnsupported() {
+  const message =
+    'التعرّف على الصوت غير مدعوم في هذا المتصفح. استخدم أزرار الريليهات والأوامر السريعة، أو افتح الصفحة في Chrome على أندرويد.';
+  setBubble('—', message);
+  aiState.textContent = '';
+  toast('التعرّف على الصوت غير مدعوم في هذا المتصفح');
+  speak(message);
+}
+
+function stopListening() {
+  if (nativeSpeech) {
+    try {
+      nativeSpeech.stop();
+    } catch {
+      // تجاهل
+    }
+    return;
+  }
+  try {
+    recognition?.stop();
+  } catch {
+    // تجاهل
+  }
+}
+
+function startNativeListening() {
+  recognitionFailed = false;
+  setListeningUI(true);
+  aiState.textContent = 'أستمع...';
+  setBubble('جارٍ الاستماع...', '...');
+
+  Promise.resolve()
+    .then(() => nativeSpeech.listen({ language: 'ar-SA' }))
+    .then((result) => {
+      setListeningUI(false);
+      aiState.textContent = '';
+      const text = String(result?.text || '').trim();
+      const error = String(result?.error || '');
+      if (error === 'aborted') {
+        if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+        return;
+      }
+      if (text) {
+        handleUserCommand(text);
+        return;
+      }
+      const message = result?.message || 'لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.';
+      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      aiEl.textContent = message;
+      toast(message);
+    })
+    .catch(() => {
+      setListeningUI(false);
+      aiState.textContent = '';
+      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      const message = 'تعذّر تشغيل الميكروفون. حاول مرة أخرى.';
+      aiEl.textContent = message;
+      toast(message);
+    });
+}
+
+function startListening() {
+  if (nativeSpeech) {
+    startNativeListening();
+    return;
+  }
+  recognitionFailed = false;
+  let rec;
+  try {
+    rec = new SpeechRecognitionCtor();
+  } catch {
+    aiEl.textContent = 'تعذّر تشغيل الميكروفون في هذا المتصفح.';
+    return;
+  }
+  recognition = rec;
+  rec.lang = 'ar-SA';
+  rec.interimResults = true;
+  rec.continuous = false;
+  rec.maxAlternatives = 1;
+
+  let finalText = '';
+
+  rec.onstart = () => {
+    setListeningUI(true);
+    aiState.textContent = 'أستمع...';
+    setBubble('جارٍ الاستماع...', '...');
+  };
+
+  rec.onresult = (event) => {
+    let interim = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const transcript = event.results[i][0]?.transcript || '';
+      if (event.results[i].isFinal) finalText += transcript;
+      else interim += transcript;
+    }
+    const shown = (finalText + interim).trim();
+    if (shown) userEl.textContent = shown;
+  };
+
+  rec.onerror = (event) => {
+    const code = event.error || '';
+    if (code === 'aborted') return;
+    recognitionFailed = true;
+    const messages = {
+      'not-allowed': 'لم يُسمح باستخدام الميكروفون. اسمح بالوصول من إعدادات المتصفح ثم أعد المحاولة.',
+      'service-not-allowed': 'خدمة التعرّف على الصوت غير مسموحة في هذا المتصفح.',
+      'no-speech': 'لم أسمع أي صوت. اضغط الميكروفون وحاول مرة أخرى.',
+      'audio-capture': 'لا يوجد ميكروفون متاح على هذا الجهاز.',
+      network: 'خدمة التعرّف على الصوت تحتاج اتصالاً بالإنترنت.',
+    };
+    const message = messages[code] || 'تعذّر التعرّف على الصوت. حاول مرة أخرى.';
+    aiEl.textContent = message;
+    aiState.textContent = '';
+    toast(message);
+  };
+
+  rec.onend = () => {
+    if (recognition === rec) recognition = null;
+    setListeningUI(false);
+    aiState.textContent = '';
+    if (recognitionFailed) {
+      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      return;
+    }
+    const text = finalText.trim();
+    if (text) {
+      handleUserCommand(text);
+    } else {
+      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      aiEl.textContent = 'لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.';
+    }
+  };
+
+  try {
+    rec.start();
+  } catch {
+    recognition = null;
+    aiEl.textContent = 'تعذّر بدء الاستماع. حاول مرة أخرى.';
+  }
+}
+
+micBtn.addEventListener('click', () => {
+  if (!supportsVoice) {
+    showVoiceUnsupported();
+    return;
+  }
+  if (state.listening) {
+    stopListening();
+    return;
+  }
+  if (state.processing) {
+    toast('انتظر لحظة...');
+    return;
+  }
+  startListening();
+});
+
+// ============================================================
+// تنفيذ الأوامر عبر WebSocket
+// ============================================================
+function executeAction(action) {
+  if (!action || !action.type || action.type === 'none') return false;
+  if (action.type === 'set') {
+    return safeSend({ type: 'set', relay: Number(action.relay), state: Boolean(action.state) });
+  }
+  if (action.type === 'toggle') return safeSend({ type: 'toggle', relay: Number(action.relay) });
+  if (action.type === 'all') return safeSend({ type: 'all', state: Boolean(action.state) });
+  if (action.type === 'get') return safeSend({ type: 'get' });
+  return false;
+}
+
+async function handleUserCommand(text) {
+  const clean = String(text || '').trim();
+  if (!clean || state.processing) return;
+
+  state.processing = true;
+  updateMicHint();
+  aiState.textContent = 'يفكّر...';
+  setBubble(clean, '...');
+
+  const priorHistory = history.slice(-HISTORY_LIMIT);
+  pushHistory('user', clean);
+
+  let reply = 'حدث خطأ غير متوقع.';
+  let ok = false;
+
+  try {
+    const data = await api('/api/ai', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: clean,
+        history: priorHistory,
+        labels: RELAYS.map(({ id, name, room }) => ({ id, name, room })),
+        preferences: prefs.map((p) => p.text),
+      }),
+    });
+
+    reply = String(data?.reply || '').trim() || 'تم.';
+    if (Array.isArray(data?.addedPreferences) && data.addedPreferences.length) {
+      mergePrefs(data.addedPreferences);
+    }
+    if (Array.isArray(data?.removedPreferences) && data.removedPreferences.length) {
+      const removedTexts = data.removedPreferences.map((t) => String(t).trim());
+      prefs = prefs.filter((p) => !removedTexts.some((t) => p.text === t || p.text.includes(t) || t.includes(p.text)));
+      savePrefs();
+      renderPrefs();
+    }
+
+    const actions = Array.isArray(data?.actions) && data.actions.length ? data.actions : data?.action ? [data.action] : [];
+    for (const action of actions) {
+      if (!action || !action.type || action.type === 'none') continue;
+      if (!executeAction(action)) {
+        reply = 'الأمر جاهز لكن الاتصال بالسيرفر انقطع. سأرسله تلقائياً عند عودة الاتصال.';
+        pendingAction = action;
+        break;
+      }
+    }
+    ok = true;
+  } catch (err) {
+    if (err.status === 401) {
+      reply = 'رمز الدخول غير صحيح. افتح الإعدادات وأدخل رمز TOKEN.';
+      tokenDialogShown = true;
+      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+    } else {
+      reply = 'تعذّر الوصول إلى المساعد. تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.';
+    }
+  }
+
+  state.processing = false;
+  setBubble(clean, reply);
+  aiState.textContent = '';
+  updateMicHint();
+  pushHistory('assistant', reply);
+  if (ok || reply) speak(reply);
+
+  if (pendingAction && ws && ws.readyState === WebSocket.OPEN) {
+    const action = pendingAction;
+    pendingAction = null;
+    executeAction(action);
+  }
+}
+
+// ============================================================
+// أحداث الريليهات والأوامر السريعة
+// ============================================================
+relayGrid.addEventListener('click', (event) => {
+  const card = event.target.closest('[data-relay]');
+  if (!card) return;
+  const id = Number(card.dataset.relay);
+  if (!id || state.relays[id - 1] === undefined) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    toast('غير متصل بالسيرفر، انتظر إعادة الاتصال');
+    return;
+  }
+  // تحديث متفائل ثم تأكيد من السيرفر
+  state.relays[id - 1] = !state.relays[id - 1];
+  updateRelayCards();
+  if (!safeSend({ type: 'toggle', relay: id })) {
+    state.relays[id - 1] = !state.relays[id - 1];
+    updateRelayCards();
+    toast('تعذّر إرسال الأمر. حاول مرة أخرى');
+  }
+});
+
+document.querySelectorAll('[data-quick]').forEach((button) => {
+  button.addEventListener('click', () => quickCommand(button.dataset.quick));
+});
+
+function quickCommand(kind) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    toast('غير متصل بالسيرفر، انتظر إعادة الاتصال');
+    return;
+  }
+  let userText = '';
+  let reply = '';
+  let action = null;
+
+  if (kind === 'all-on') {
+    userText = 'شغّل الكل';
+    reply = 'تم تشغيل جميع الريليهات.';
+    action = { type: 'all', state: true };
+  } else if (kind === 'all-off') {
+    userText = 'أطفئ الكل';
+    reply = 'تم إطفاء جميع الريليهات.';
+    action = { type: 'all', state: false };
+  } else if (kind === 'status') {
+    userText = 'ما الحالة؟';
+    reply = `الحالة الحالية: ${stateSummary()}.`;
+    action = { type: 'get' };
+  } else {
+    return;
+  }
+
+  if (!safeSend(action)) {
+    toast('تعذّر إرسال الأمر. حاول مرة أخرى');
+    return;
+  }
+
+  if (kind !== 'status') {
+    state.relays = RELAYS.map(() => action.state);
+    updateRelayCards();
+  }
+
+  setBubble(userText, reply);
+  pushHistory('user', userText);
+  pushHistory('assistant', reply);
+  speak(reply);
+}
+
+// ============================================================
+// المحادثة: مسح
+// ============================================================
+clearChatBtn.addEventListener('click', () => {
+  history = [];
+  saveHistory();
+  setBubble('قل: شغّل إضاءة المطبخ', 'تم مسح المحادثة. أنا جاهز لأمر جديد.');
+  aiState.textContent = '';
+  toast('تم مسح المحادثة');
+});
+
+// ============================================================
+// التفضيلات: عرض، حذف، مزامنة مع السيرفر
+// ============================================================
+function renderPrefs() {
+  prefsList.innerHTML = '';
+  if (!prefs.length) {
+    const empty = document.createElement('li');
+    empty.className = 'prefs-empty';
+    empty.textContent = 'لا توجد تفضيلات محفوظة بعد. قل مثلاً: الريليه الثاني اسمه سخان الحمام.';
+    prefsList.appendChild(empty);
+    clearPrefsBtn.hidden = true;
+    return;
+  }
+  clearPrefsBtn.hidden = false;
+  for (const item of prefs) {
+    const li = document.createElement('li');
+    li.className = 'pref-item';
+
+    const text = document.createElement('span');
+    text.className = 'pref-text';
+    text.textContent = item.text;
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'pref-del';
+    del.textContent = 'حذف';
+    del.setAttribute('aria-label', `حذف التفضيل: ${item.text}`);
+    del.addEventListener('click', () => deletePref(item));
+
+    li.append(text, del);
+    prefsList.appendChild(li);
+  }
+}
+
+async function deletePref(item) {
+  if (item.id) {
+    try {
+      await api(`/api/preferences/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+    } catch (err) {
+      if (err.status === 401) {
+        tokenDialogShown = true;
+        openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+        return;
+      }
+      // السيرفر غير متاح: نحذف محلياً وسيُزامن لاحقاً
+    }
+  }
+  prefs = prefs.filter((p) => p.text !== item.text);
+  savePrefs();
+  renderPrefs();
+  toast('تم حذف التفضيل');
+}
+
+clearPrefsBtn.addEventListener('click', async () => {
+  try {
+    await api('/api/preferences', { method: 'DELETE' });
+  } catch (err) {
+    if (err.status === 401) {
+      tokenDialogShown = true;
+      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+      return;
+    }
+  }
+  prefs = [];
+  savePrefs();
+  renderPrefs();
+  toast('تم حذف كل التفضيلات');
+});
+
+async function syncPreferences() {
+  try {
+    const data = await api('/api/preferences');
+    const serverItems = Array.isArray(data?.preferences) ? data.preferences : [];
+    mergePrefs(serverItems);
+    // ارفع التفضيلات المحلية التي لا تملك معرّفاً من السيرفر بعد
+    for (const item of [...prefs]) {
+      if (item.id) continue;
+      try {
+        const added = await api('/api/preferences', {
+          method: 'POST',
+          body: JSON.stringify({ text: item.text }),
+        });
+        if (added?.item) mergePrefs([added.item]);
+      } catch (err) {
+        if (err.status === 401) break;
+      }
+    }
+  } catch (err) {
+    if (err.status === 401 && !tokenDialogShown) {
+      tokenDialogShown = true;
+      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+    }
+  }
+}
+
+// ============================================================
+// النوافذ المنبثقة
+// ============================================================
+function openModal(modal) {
+  modal.hidden = false;
+}
+
+function closeModal(modal) {
+  modal.hidden = true;
+}
+
+function openSettings(message) {
+  settingsError.textContent = message || '';
+  settingsError.hidden = !message;
+  serverInput.value = getServerBase();
+  tokenInput.value = getToken();
+  openModal(settingsModal);
+}
+
+prefsBtn.addEventListener('click', () => {
+  renderPrefs();
+  openModal(prefsModal);
+});
+
+settingsBtn.addEventListener('click', () => openSettings(''));
+
+[prefsModal, settingsModal].forEach((modal) => {
+  modal.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close]')) closeModal(modal);
+  });
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    closeModal(prefsModal);
+    closeModal(settingsModal);
+  }
+});
+
+saveTokenBtn.addEventListener('click', () => {
+  const rawServer = serverInput.value.trim().replace(/\/+$/, '');
+  if (rawServer && !/^https?:\/\/[^\s/]+/i.test(rawServer)) {
+    settingsError.textContent = 'عنوان السيرفر يجب أن يبدأ بـ http:// أو https://';
+    settingsError.hidden = false;
+    return;
+  }
+
+  const value = tokenInput.value.trim();
+  if (value) localStorage.setItem(KEYS.token, value);
+  else localStorage.removeItem(KEYS.token);
+  if (rawServer) localStorage.setItem(KEYS.server, rawServer);
+  else localStorage.removeItem(KEYS.server);
+
+  settingsError.hidden = true;
+  tokenDialogShown = false;
+  closeModal(settingsModal);
+  toast('تم حفظ الإعدادات، جارٍ إعادة الاتصال');
+  reconnectNow();
+  syncPreferences();
+});
+
+tokenInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') saveTokenBtn.click();
+});
+
+// ============================================================
+// بدء التشغيل
+// ============================================================
+function consumeTokenFromUrl() {
+  try {
+    const url = new URL(location.href);
+    const token = url.searchParams.get('token');
+    if (token) {
+      localStorage.setItem(KEYS.token, token.trim());
+      url.searchParams.delete('token');
+      historyReplace(url);
+    }
+  } catch {
+    // تجاهل
+  }
+}
+
+function historyReplace(url) {
+  try {
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+  } catch {
+    // تجاهل
+  }
+}
+
+function registerServiceWorker() {
+  if (isNative) return; // التطبيق الأصلي يعمل من ملفات محلية أصلاً
+  if (!('serviceWorker' in navigator)) return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
+function setupOnlineOffline() {
+  window.addEventListener('online', () => {
+    reconnectAttempt = 0;
+    reconnectNow();
+  });
+  window.addEventListener('offline', () => {
+    setConnStatus('offline');
+  });
+}
+
+function boot() {
+  consumeTokenFromUrl();
+
+  buildRelayCards();
+  restoreBubble();
+  renderPrefs();
+
+  if (!supportsVoice) {
+    micBtn.classList.add('unsupported');
+    micHint.textContent = BASE_HINT;
+  }
+  updateEspUI(null);
+  setConnStatus('connecting');
+
+  setupOnlineOffline();
+
+  // تطبيق أندرويد: يحتاج رابط السيرفر قبل الاتصال
+  if (isNative && !getServerBase()) {
+    setConnStatus('offline');
+    openSettings('أدخل عنوان السيرفر (رابط Render) ثم اضغط حفظ وإعادة الاتصال.');
+    registerServiceWorker();
+    return;
+  }
+
+  connectWS();
+  syncPreferences();
+  registerServiceWorker();
+}
+
+boot();

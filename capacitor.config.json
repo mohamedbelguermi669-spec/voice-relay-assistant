@@ -1,0 +1,11 @@
+{
+  "appId": "com.voicerelay.assistant",
+  "appName": "المساعد الصوتي",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

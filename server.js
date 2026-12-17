@@ -1,0 +1,775 @@
+// server.js — سيرفر "المساعد الصوتي": Express + WebSocket + Google Gemini
+// - يقدّم واجهة الهاتف PWA من مجلد public/
+// - WebSocket للهاتف: /ws/phone?device=...&token=...
+// - WebSocket للـ ESP32: /ws/esp32?device=...&token=...
+// - REST: /api/ai (أوامر عربية عبر Gemini) و /api/preferences و /api/health
+
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+
+import {
+  RELAY_COUNT,
+  adoptRelays,
+  getRelays,
+  getState,
+  hasSavedState,
+  setAll,
+  setRelay,
+  toggleRelay,
+} from './memory.js';
+import {
+  addPreference,
+  clearPreferences,
+  listPreferences,
+  removePreference,
+  removePreferenceByText,
+} from './preferences.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const TOKEN = String(process.env.TOKEN || process.env.API_TOKEN || '').trim();
+const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_MODEL = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`;
+
+// ============================================================
+// أدوات مساعدة
+// ============================================================
+
+function clampRelay(value) {
+  const n = Number.parseInt(value, 10);
+  return Number.isInteger(n) && n >= 1 && n <= RELAY_COUNT ? n : 0;
+}
+
+function tokenMatches(candidate) {
+  if (!TOKEN) return true; // الحماية معطلة إذا لم يضبط TOKEN
+  if (!candidate) return false;
+  const a = Buffer.from(String(candidate));
+  const b = Buffer.from(TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function requestToken(req) {
+  const header = req.get('x-token');
+  if (header) return header;
+  const auth = req.get('authorization');
+  if (auth && auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim();
+  return typeof req.query.token === 'string' ? req.query.token : '';
+}
+
+function requireAuth(req, res, next) {
+  if (tokenMatches(requestToken(req))) return next();
+  return res.status(401).json({ ok: false, error: 'رمز الدخول غير صحيح أو مفقود' });
+}
+
+// ============================================================
+// الذكاء الاصطناعي: تحويل الأمر العربي إلى عملية + رد قصير
+// ============================================================
+
+const TOOL_DECLARATIONS = [
+  {
+    name: 'control_relay',
+    description: 'تشغيل أو إطفاء أو قلب حالة ريليه واحد محدد من 1 إلى 4.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        relay: { type: 'INTEGER', description: 'رقم الريليه من 1 إلى 4' },
+        action: {
+          type: 'STRING',
+          enum: ['on', 'off', 'toggle'],
+          description: 'on تشغيل، off إطفاء، toggle قلب الحالة',
+        },
+      },
+      required: ['relay', 'action'],
+    },
+  },
+  {
+    name: 'set_all_relays',
+    description: 'تشغيل جميع الريليهات الأربعة أو إطفاؤها كلها.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        state: { type: 'BOOLEAN', description: 'true لتشغيل الكل، false لإطفاء الكل' },
+      },
+      required: ['state'],
+    },
+  },
+  {
+    name: 'get_status',
+    description: 'استعلام عن حالة الريليهات الأربعة الحالية.',
+  },
+  {
+    name: 'remember_preference',
+    description:
+      'حفظ تفضيل أو اسم أو غرض ذكره المستخدم عن أحد الريليهات أو عن منزله، ليتذكره المساعد في الطلبات القادمة.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        text: {
+          type: 'STRING',
+          description: 'جملة قصيرة واضحة بالعربية تصف التفضيل، مثل: الريليه الثاني اسمه سخان الحمام',
+        },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'forget_preference',
+    description: 'حذف تفضيل محفوظ سابقاً عندما يطلب المستخدم نسيانه أو حذفه.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        text: { type: 'STRING', description: 'نص التفضيل المطلوب حذفه كما هو محفوظ' },
+      },
+      required: ['text'],
+    },
+  },
+];
+
+function sanitizeHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (m) =>
+        m &&
+        (m.role === 'user' || m.role === 'assistant') &&
+        typeof m.text === 'string' &&
+        m.text.trim(),
+    )
+    .slice(-10)
+    .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 600) }));
+}
+
+function sanitizeLabels(raw) {
+  const byId = new Map();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const id = clampRelay(item?.id);
+      if (!id || byId.has(id)) continue;
+      const name = String(item?.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 40) || `ريليه ${id}`;
+      const room = String(item?.room ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      byId.set(id, { id, name, room });
+    }
+  }
+  for (let i = 1; i <= RELAY_COUNT; i++) {
+    if (!byId.has(i)) byId.set(i, { id: i, name: `ريليه ${i}`, room: '' });
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+function sanitizePrefTexts(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((p) => String(typeof p === 'string' ? p : (p?.text ?? '')).replace(/\s+/g, ' ').trim().slice(0, 200))
+    .filter(Boolean)
+    .slice(0, 50);
+}
+
+function relayLabel(labels, relay) {
+  const item = labels.find((l) => l.id === relay);
+  if (!item) return `الريليه ${relay}`;
+  return item.name;
+}
+
+function stateReply(labels) {
+  const relays = getRelays();
+  const parts = relays.map((on, i) => {
+    const item = labels.find((l) => l.id === i + 1);
+    const name = item ? item.name : `الريليه ${i + 1}`;
+    return `${name} ${on ? 'قيد التشغيل' : 'متوقف'}`;
+  });
+  return `الحالة الحالية: ${parts.join('، ')}.`;
+}
+
+function fallbackReply(actions, labels) {
+  const action = actions[0];
+  if (!action || action.type === 'none') {
+    return 'لم أفهم الأمر. جرّب: شغّل الريليه الأول، أو أطفئ الكل.';
+  }
+  if (action.type === 'get') return stateReply(labels);
+  if (action.type === 'all') return action.state ? 'تم تشغيل جميع الريليهات.' : 'تم إطفاء جميع الريليهات.';
+  if (action.type === 'toggle') return `تم قلب حالة ${relayLabel(labels, action.relay)}.`;
+  if (action.type === 'set') {
+    return action.state
+      ? `تم تشغيل ${relayLabel(labels, action.relay)}.`
+      : `تم إطفاء ${relayLabel(labels, action.relay)}.`;
+  }
+  return 'تم.';
+}
+
+function buildSystemPrompt({ labels, prefs }) {
+  const relayLines = labels
+    .map((l) => `- الريليه ${l.id}: ${l.name}${l.room ? ` — الغرفة: ${l.room}` : ''}`)
+    .join('\n');
+  const stateLine = getRelays()
+    .map((on, i) => `الريليه ${i + 1}: ${on ? 'قيد التشغيل' : 'متوقف'}`)
+    .join('، ');
+  const prefsBlock = prefs.length
+    ? prefs.map((p) => `- ${p.text}`).join('\n')
+    : '- لا توجد تفضيلات محفوظة.';
+
+  return [
+    'أنت "المساعد الصوتي"، مساعد منزلي ذكي يتحكم في 4 ريليهات عبر لوحة ESP32.',
+    'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
+    'نفّذ أوامر التحكم دائماً باستخدام الأدوات المتاحة، ولا تدّعِ تنفيذ أمر دون استدعاء الأداة المناسبة.',
+    '',
+    'الريليهات المعروفة:',
+    relayLines,
+    '',
+    `الحالة الحالية للريليهات: ${stateLine}.`,
+    '',
+    'تفضيلات المستخدم المحفوظة (أسماء وأغراض ذكرها سابقاً — اعتمد عليها عند تفسير أوامره):',
+    prefsBlock,
+    '',
+    'قواعد مهمة:',
+    '1. إذا ذكر المستخدم اسماً أو غرضاً لريليه (مثل "الريليه الثاني اسمه سخان الحمام") فاستدعِ remember_preference واحفظ الجملة كما قالها.',
+    '2. إذا طلب المستخدم حذف أو نسيان تفضيل محفوظ فاستدعِ forget_preference.',
+    '3. إذا قال "أطفئه" أو "شغّله" أو "اقلبه" فافهم الضمير من آخر رسائل المحادثة.',
+    '4. إذا قال "شغّل الكل" أو "أطفئ الكل" فاستخدم set_all_relays.',
+    '5. إذا سأل عن الحالة فاستخدم get_status.',
+    '6. إذا كان الطلب غير واضح أو غير متعلق بالريليهات فاسأل سؤالاً قصيراً أو أجب باختصار دون استدعاء أدوات التحكم.',
+    '7. لا تخترع أرقام ريليهات غير موجودة؛ الأرقام من 1 إلى 4 فقط.',
+    '8. إذا عرف المستخدم ريليه باسم غرض (مثل "سخان الحمام") فهو الريليه الذي ورد في تفضيلاته.',
+  ].join('\n');
+}
+
+function buildContents(history, text) {
+  const turns = [];
+  for (const item of history) {
+    const role = item.role === 'assistant' ? 'model' : 'user';
+    if (!turns.length && role === 'model') continue;
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) last.parts[0].text += `\n${item.text}`;
+    else turns.push({ role, parts: [{ text: item.text }] });
+  }
+  const last = turns[turns.length - 1];
+  if (last && last.role === 'user') last.parts[0].text += `\n${text}`;
+  else turns.push({ role: 'user', parts: [{ text }] });
+  return turns;
+}
+
+function normalizeCall(call, labels, added, removed) {
+  const name = call?.name;
+  const args = call?.args || {};
+
+  if (name === 'control_relay') {
+    const relay = clampRelay(args.relay);
+    if (!relay) return null;
+    const action = String(args.action || '').toLowerCase();
+    if (action === 'toggle') return { type: 'toggle', relay };
+    if (action === 'on' || action === 'off') return { type: 'set', relay, state: action === 'on' };
+    return null;
+  }
+  if (name === 'set_all_relays') {
+    const raw = args.state;
+    const state = raw === true || raw === 'true' || raw === 'on';
+    return { type: 'all', state };
+  }
+  if (name === 'get_status') return { type: 'get' };
+  if (name === 'remember_preference') {
+    const item = addPreference(args.text ?? args.preference);
+    if (item) added.push(item);
+    return null;
+  }
+  if (name === 'forget_preference') {
+    const text = String(args.text ?? args.preference ?? '').trim();
+    if (text && removePreferenceByText(text)) removed.push(text);
+    return null;
+  }
+  return null;
+}
+
+async function askGemini({ text, history, labels, prefs }) {
+  const body = {
+    systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs }) }] },
+    contents: buildContents(history, text),
+    tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
+    generationConfig: { temperature: 0.2, maxOutputTokens: 500 },
+  };
+
+  const response = await fetch(GEMINI_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-goog-api-key': GEMINI_API_KEY,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = data?.error?.message || `HTTP ${response.status}`;
+    throw new Error(`Gemini: ${detail}`);
+  }
+
+  const parts = (data?.candidates?.[0]?.content?.parts || []).filter((p) => p && !p.thought);
+  let reply = parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+
+  const calls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
+  const actions = [];
+  const added = [];
+  const removed = [];
+  for (const call of calls) {
+    const action = normalizeCall(call, labels, added, removed);
+    if (action) actions.push(action);
+  }
+  const finalActions = actions.slice(0, 3);
+
+  if (finalActions.some((a) => a.type === 'get')) {
+    // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
+    reply = stateReply(labels);
+  } else if (!reply && added.length) {
+    reply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
+  } else if (!reply && removed.length) {
+    reply = 'تم حذف التفضيل من الذاكرة.';
+  } else if (!reply) {
+    reply = fallbackReply(finalActions, labels);
+  }
+
+  const action = finalActions[0] || { type: 'none' };
+  return {
+    source: 'gemini',
+    action,
+    actions: finalActions,
+    reply,
+    addedPreferences: added,
+    removedPreferences: removed,
+  };
+}
+
+// ============================================================
+// احتياطي محلي بسيط عندما لا يوجد GEMINI_API_KEY (للتجربة)
+// ============================================================
+
+function normalizeArabic(value) {
+  return String(value)
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0670]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function detectRelay(norm) {
+  let match = norm.match(/(?:ريليه|ريلاي|relay|رقم)\s*([1-4])/);
+  if (match) return Number(match[1]);
+  if (/الاول|اول|واحد/.test(norm)) return 1;
+  if (/الثاني|ثاني|اثنين|اثنان/.test(norm)) return 2;
+  if (/الثالث|ثالث|ثلاثه|ثلاث/.test(norm)) return 3;
+  if (/الرابع|رابع|اربعه|اربع/.test(norm)) return 4;
+  match = norm.match(/\b([1-4])\b/);
+  if (match) return Number(match[1]);
+  return 0;
+}
+
+function localFallback({ text, labels }) {
+  const norm = normalizeArabic(text);
+  const added = [];
+  const removed = [];
+  const result = (action, reply) => ({
+    source: 'local',
+    action: action || { type: 'none' },
+    actions: action ? [action] : [],
+    reply,
+    addedPreferences: added,
+    removedPreferences: removed,
+  });
+
+  // تفضيل: "الريليه الثاني اسمه سخان الحمام"
+  const prefMatch = norm.match(
+    /الريليه\s+(الاول|الثاني|الثالث|الرابع|[1-4])\s+(?:اسمه|اسمها|اسم|هو|هي|لـ|ل)\s+(.+)/,
+  );
+  if (prefMatch) {
+    const item = addPreference(text.trim());
+    if (item) added.push(item);
+    return result(null, item ? `تمام، حفظت: ${item.text}.` : 'لم أتمكن من حفظ التفضيل.');
+  }
+
+  // حذف تفضيل: "انسَ أن الريليه الثاني اسمه سخان الحمام"
+  if (/انس|انسي|احذف|امسح|شيل/.test(norm) && /تفضيل|ذاكره|اسمه|اسمها/.test(norm)) {
+    const withoutVerb = text.replace(/انس[َيى]?|احذف|امسح|شيل/g, '').trim();
+    if (removePreferenceByText(withoutVerb) || removePreferenceByText(text)) {
+      removed.push(withoutVerb || text.trim());
+      return result(null, 'تم حذف التفضيل من الذاكرة.');
+    }
+    return result(null, 'لم أجد هذا التفضيل في الذاكرة.');
+  }
+
+  // استعلام عن الحالة
+  if (/الحاله|الوضع|شو شغال|ايش شغال|وين وصلنا/.test(norm)) {
+    return result({ type: 'get' }, stateReply(labels));
+  }
+
+  const wantsAll = /الكل|جميع|كلهم|كل الريليهات|كل الريلايات/.test(norm);
+  const wantsOff = /اطف|طفي|طف|اغلق|اقفل|قفل|سكر|اوقف/.test(norm);
+  const wantsOn = /شغل|افتح|فعل|شعل|ضو/.test(norm);
+  const wantsToggle = /اقلب|قلب|بدل|عكس|غير/.test(norm);
+
+  if (wantsAll) {
+    if (wantsOff) return result({ type: 'all', state: false }, 'تم إطفاء جميع الريليهات.');
+    if (wantsOn) return result({ type: 'all', state: true }, 'تم تشغيل جميع الريليهات.');
+    return result(null, 'هل تريد تشغيل الكل أم إطفاء الكل؟');
+  }
+
+  const relay = detectRelay(norm);
+  if (relay) {
+    // "الريليه الثاني اسمه سخان الحمام" بدون كلمة اسمه
+    if (wantsToggle) return result({ type: 'toggle', relay }, `تم قلب حالة ${relayLabel(labels, relay)}.`);
+    if (wantsOff) return result({ type: 'set', relay, state: false }, `تم إطفاء ${relayLabel(labels, relay)}.`);
+    if (wantsOn) return result({ type: 'set', relay, state: true }, `تم تشغيل ${relayLabel(labels, relay)}.`);
+  }
+
+  return result(null, 'لم أفهم الأمر. جرّب مثلاً: شغّل الريليه الأول، أو أطفئ الكل.');
+}
+
+// ============================================================
+// تطبيق Express
+// ============================================================
+
+const app = express();
+app.disable('x-powered-by');
+
+// CORS: يسمح لتطبيق أندرويد (Capacitor) بالاتصال بالسيرفر من أصل مختلف.
+// الحماية تبقى عبر رمز TOKEN وليس عبر الكوكيز.
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, x-token, authorization');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  return next();
+});
+
+app.use(express.json({ limit: '100kb' }));
+
+app.use(
+  express.static(path.join(__dirname, 'public'), {
+    etag: true,
+    maxAge: 0,
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('sw.js')) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }),
+);
+
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    service: 'voice-relay-assistant',
+    gemini: Boolean(GEMINI_API_KEY),
+    model: GEMINI_MODEL,
+    tokenRequired: Boolean(TOKEN),
+    relays: getRelays(),
+    updatedAt: getState().updatedAt,
+  });
+});
+
+// ---------- التفضيلات ----------
+app.get('/api/preferences', requireAuth, (req, res) => {
+  res.json({ ok: true, preferences: listPreferences() });
+});
+
+app.post('/api/preferences', requireAuth, (req, res) => {
+  const item = addPreference(req.body?.text);
+  if (!item) return res.status(400).json({ ok: false, error: 'نص التفضيل مطلوب' });
+  return res.json({ ok: true, item, preferences: listPreferences() });
+});
+
+app.delete('/api/preferences/:id', requireAuth, (req, res) => {
+  const removed = removePreference(req.params.id);
+  if (!removed) return res.status(404).json({ ok: false, error: 'التفضيل غير موجود' });
+  return res.json({ ok: true, preferences: listPreferences() });
+});
+
+app.delete('/api/preferences', requireAuth, (req, res) => {
+  clearPreferences();
+  res.json({ ok: true, preferences: [] });
+});
+
+// ---------- المساعد الذكي ----------
+app.post('/api/ai', requireAuth, async (req, res) => {
+  const text = String(req.body?.text ?? '').trim().slice(0, 500);
+  if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
+
+  const history = sanitizeHistory(req.body?.history);
+  const labels = sanitizeLabels(req.body?.labels);
+
+  // دمج تفضيلات الهاتف مع تفضيلات السيرفر حتى لا يضيع شيء
+  const clientPrefs = sanitizePrefTexts(req.body?.preferences);
+  const existing = new Set(listPreferences().map((item) => item.text));
+  for (const p of clientPrefs) {
+    if (!existing.has(p)) {
+      addPreference(p);
+      existing.add(p);
+    }
+  }
+  const prefs = listPreferences();
+
+  try {
+    const result = GEMINI_API_KEY
+      ? await askGemini({ text, history, labels, prefs })
+      : localFallback({ text, labels });
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('[ai] فشل طلب Gemini:', err.message);
+    return res.status(502).json({
+      ok: false,
+      error: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. تحقق من مفتاح GEMINI_API_KEY أو حاول مرة أخرى.',
+    });
+  }
+});
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ ok: false, error: 'المسار غير موجود' });
+});
+
+// معالج أخطاء عام (JSON غير صالح، حجم كبير، أخطاء غير متوقعة)
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'صيغة JSON غير صالحة' });
+  }
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ ok: false, error: 'حجم الطلب كبير جداً' });
+  }
+  console.error('[server] خطأ غير متوقع:', err);
+  return res.status(500).json({ ok: false, error: 'خطأ داخلي في السيرفر' });
+});
+
+// ============================================================
+// WebSocket: الهاتف + ESP32
+// ============================================================
+
+const server = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+
+const phones = new Map(); // ws -> { device }
+const boards = new Map(); // ws -> { device, lastSeen }
+
+server.on('upgrade', (req, socket, head) => {
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    socket.destroy();
+    return;
+  }
+
+  const role = url.pathname === '/ws/esp32' ? 'esp32' : url.pathname === '/ws/phone' ? 'phone' : null;
+  if (!role) {
+    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!tokenMatches(url.searchParams.get('token'))) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+
+  const rawDevice = url.searchParams.get('device') || (role === 'esp32' ? 'esp32' : 'phone');
+  const device = rawDevice.replace(/[^\w.-]/g, '').slice(0, 40) || 'device';
+
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.role = role;
+    ws.device = device;
+    ws.isAlive = true;
+    ws.on('error', () => {});
+    wss.emit('connection', ws);
+  });
+});
+
+function statePayload() {
+  return JSON.stringify({
+    type: 'state',
+    ...getState(),
+    esp32Online: boards.size > 0,
+    esp32Devices: [...boards.values()].map((b) => b.device),
+  });
+}
+
+function broadcastState() {
+  const payload = statePayload();
+  for (const ws of phones.keys()) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(payload);
+  }
+}
+
+function sendToBoards(payload) {
+  const text = JSON.stringify(payload);
+  for (const ws of boards.keys()) {
+    if (ws.readyState === WebSocket.OPEN) ws.send(text);
+  }
+}
+
+// دفع حالة السيرفر المحفوظة إلى ESP32 بعد اتصاله
+function syncBoard(ws) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const relays = getRelays();
+  for (let i = 0; i < RELAY_COUNT; i++) {
+    ws.send(JSON.stringify({ type: 'set', relay: i + 1, state: relays[i] }));
+  }
+}
+
+// تنفيذ أمر من الهاتف: تحديث الذاكرة + الحفظ + البث + إرسال الأمر إلى ESP32
+function applyPhoneAction(msg) {
+  const type = msg?.type;
+
+  if (type === 'set') {
+    const relay = clampRelay(msg.relay);
+    if (!relay) return;
+    const state = Boolean(msg.state);
+    setRelay(relay, state);
+    sendToBoards({ type: 'set', relay, state });
+    broadcastState();
+    return;
+  }
+
+  if (type === 'toggle') {
+    const relay = clampRelay(msg.relay);
+    if (!relay) return;
+    const state = toggleRelay(relay);
+    sendToBoards({ type: 'set', relay, state });
+    broadcastState();
+    return;
+  }
+
+  if (type === 'all') {
+    const state = Boolean(msg.state);
+    setAll(state);
+    sendToBoards({ type: 'all', state });
+    broadcastState();
+    return;
+  }
+
+  if (type === 'get') {
+    broadcastState();
+  }
+}
+
+// استقبال حالة فعلية من ESP32
+function handleBoardState(msg) {
+  if (!Array.isArray(msg?.relays)) return;
+  const relays = msg.relays.slice(0, RELAY_COUNT).map((v) => Boolean(v));
+  if (relays.length !== RELAY_COUNT) return;
+  const changed = adoptRelays(relays);
+  if (changed) broadcastState();
+}
+
+wss.on('connection', (ws) => {
+  if (ws.role === 'phone') {
+    phones.set(ws, { device: ws.device });
+    ws.send(statePayload());
+  } else {
+    boards.set(ws, { device: ws.device, lastSeen: Date.now() });
+    console.log(`[ws] ESP32 متصل: ${ws.device} (المتصلون: ${boards.size})`);
+    broadcastState(); // إبلاغ الهواتف أن ESP32 متصل
+    if (hasSavedState()) {
+      // حالة السيرفر محفوظة وموثوقة → ادفعها إلى ESP32
+      syncBoard(ws);
+    } else {
+      // لا توجد حالة محفوظة على السيرفر (أول تشغيل أو إعادة نشر Render)
+      // → اطلب من ESP32 حالته المحفوظة في الفلاش واعتمدها
+      ws.send(JSON.stringify({ type: 'get' }));
+    }
+  }
+
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  ws.on('message', (raw) => {
+    ws.isAlive = true;
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg !== 'object') return;
+
+    if (ws.role === 'phone') {
+      applyPhoneAction(msg);
+      return;
+    }
+
+    // رسائل ESP32
+    if (msg.type === 'ping') {
+      const board = boards.get(ws);
+      if (board) board.lastSeen = Date.now();
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'pong' }));
+      return;
+    }
+    if (msg.type === 'pong') return;
+    if (msg.type === 'state') {
+      handleBoardState(msg);
+    }
+  });
+
+  ws.on('close', () => {
+    if (ws.role === 'phone') {
+      phones.delete(ws);
+    } else {
+      boards.delete(ws);
+      console.log(`[ws] انقطع ESP32: ${ws.device} (المتصلون: ${boards.size})`);
+      broadcastState();
+    }
+  });
+});
+
+// فحص دوري للاتصالات الميتة (ping/pong على مستوى WebSocket)
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    try {
+      ws.ping();
+    } catch {
+      // تجاهل
+    }
+  }
+}, 30000);
+heartbeat.unref?.();
+
+server.listen(PORT, HOST, () => {
+  console.log(`✅ المساعد الصوتي يعمل على http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`   الذكاء الاصطناعي: ${GEMINI_API_KEY ? `Gemini (${GEMINI_MODEL})` : 'غير مضبوط — وضع احتياطي محلي'}`);
+  console.log(`   رمز الدخول TOKEN: ${TOKEN ? 'مفعّل' : 'غير مضبوط (الحماية معطلة)'}`);
+});
+
+function shutdown() {
+  clearInterval(heartbeat);
+  for (const ws of wss.clients) {
+    try {
+      ws.close(1001, 'server shutdown');
+    } catch {
+      // تجاهل
+    }
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
