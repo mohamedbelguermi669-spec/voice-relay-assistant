@@ -538,11 +538,84 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   }
 });
 
-// ---------- نطق احتياطي (TTS) عبر Google Translate ----------
-// يُستخدم عندما لا يحتوي المتصفح/الجهاز على صوت عربي. غير رسمي وقد يتغير.
+// ---------- مساعد: Microsoft Edge TTS (مجاني) ----------
+async function synthesizeEdgeTTS(text, pitch, rate) {
+  const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
+  const tts = new MsEdgeTTS();
+  await tts.setMetadata('ar-SA-ZariyahNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  const pitchStr = `${(pitch - 1) * 12 >= 0 ? '+' : ''}${((pitch - 1) * 12).toFixed(1)}st`;
+  const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
+  const chunks = [];
+  await new Promise((resolve, reject) => {
+    audioStream.on('data', (c) => chunks.push(c));
+    audioStream.on('end', resolve);
+    audioStream.on('error', reject);
+  });
+  const buf = Buffer.concat(chunks);
+  if (!buf.length) throw new Error('empty audio');
+  try {
+    tts.close();
+  } catch {
+    // تجاهل
+  }
+  return buf;
+}
+
+// ---------- نطق احتياطي (TTS) ----------
+// 1) Google Cloud TTS (إذا ضُبط GOOGLE_TTS_API_KEY): عواطف/نبرة حقيقية.
+// 2) Google Translate TTS (fallback): غير رسمي، قد يتغير.
 app.get('/api/tts', requireAuth, async (req, res) => {
   const text = String(req.query.text || '').trim().slice(0, 200);
   if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
+  const pitch = Number.parseFloat(req.query.pitch) || 1;
+  const rate = Number.parseFloat(req.query.rate) || 1;
+
+  const googleKey = String(process.env.GOOGLE_TTS_API_KEY || '').trim();
+  if (googleKey) {
+    try {
+      const body = {
+        input: { text },
+        voice: { languageCode: 'ar-XA' },
+        audioConfig: {
+          audioEncoding: 'MP3',
+          speakingRate: Math.min(4, Math.max(0.25, rate)),
+          pitch: Math.min(20, Math.max(-20, (pitch - 1) * 12)),
+        },
+      };
+      const r = await fetch(
+        `https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(googleKey)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20000),
+        },
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
+      const audio = Buffer.from(String(data?.audioContent || ''), 'base64');
+      if (!audio.length) throw new Error('empty audio');
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(audio);
+    } catch (err) {
+      console.error('[tts:google] فشل:', err.message);
+      // fall through to Google Translate TTS
+    }
+  }
+
+  // Fallback 1: Microsoft Edge TTS (مجاني، يدعم النبرة/العواطف)
+  try {
+    const buf = await synthesizeEdgeTTS(text, pitch, rate);
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(buf);
+  } catch (err) {
+    console.error('[tts:edge] فشل:', err.message);
+    // fall through to Google Translate TTS
+  }
+
+  // Fallback 2: Google Translate TTS
   const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ar&client=tw-ob&q=${encodeURIComponent(text)}`;
   try {
     const r = await fetch(url, {
