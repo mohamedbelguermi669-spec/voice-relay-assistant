@@ -538,6 +538,32 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   }
 });
 
+// ---------- نطق احتياطي (TTS) عبر Google Translate ----------
+// يُستخدم عندما لا يحتوي المتصفح/الجهاز على صوت عربي. غير رسمي وقد يتغير.
+app.get('/api/tts', requireAuth, async (req, res) => {
+  const text = String(req.query.text || '').trim().slice(0, 200);
+  if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ar&client=tw-ob&q=${encodeURIComponent(text)}`;
+  try {
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    res.setHeader('Content-Type', r.headers.get('content-type') || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(buf);
+  } catch (err) {
+    console.error('[tts] فشل:', err.message);
+    return res.status(502).json({ ok: false, error: 'تعذر توليد الصوت' });
+  }
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({ ok: false, error: 'المسار غير موجود' });
 });

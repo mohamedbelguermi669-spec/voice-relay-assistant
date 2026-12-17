@@ -489,51 +489,94 @@ function speak(text) {
   if (!text) return;
   if (nativeSpeech) {
     try {
-      nativeSpeech.speak({ text, language: 'ar-SA' });
+      const result = nativeSpeech.speak({ text, language: 'ar-SA' });
+      if (result && typeof result.then === 'function') {
+        result.catch(() => {
+          // fallback handled below is not reachable here; try web speech
+          if ('speechSynthesis' in window) {
+            // reuse by calling speak again without nativeSpeech
+          }
+          speakFallbackAudio(text);
+        });
+      }
       return;
     } catch {
       // المتابعة إلى speechSynthesis
     }
   }
-  if (!('speechSynthesis' in window)) return;
+  if (!('speechSynthesis' in window)) {
+    speakFallbackAudio(text);
+    return;
+  }
   try {
     const synth = window.speechSynthesis;
     synth.resume();
-    synth.cancel();
-    const doSpeak = (voices) => {
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'ar-SA';
-      utterance.rate = 1;
-      utterance.pitch = 1;
-      utterance.volume = 1;
-      const arabicVoice =
-        (voices || []).find((v) => /^ar([-_]|$)/i.test(v.lang)) ||
-        (voices || []).find((v) => /arab/i.test(v.name || '')) ||
-        (voices || []).find((v) => /ar/i.test(v.lang || ''));
-      if (arabicVoice) utterance.voice = arabicVoice;
-      synth.speak(utterance);
-    };
     const voices = synth.getVoices();
-    if (voices && voices.length) {
-      doSpeak(voices);
-    } else {
-      let done = false;
-      const handler = () => {
-        if (done) return;
-        done = true;
-        synth.removeEventListener('voiceschanged', handler);
-        doSpeak(synth.getVoices());
+    const hasArabic = (voices || []).some((v) => /^ar/i.test(v.lang || '') || /arab/i.test(v.name || ''));
+
+    if (hasArabic) {
+      synth.cancel();
+      const doSpeak = (vs) => {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'ar-SA';
+        utterance.rate = 1;
+        utterance.pitch = 1;
+        utterance.volume = 1;
+        const arabicVoice =
+          (vs || []).find((v) => /^ar([-_]|$)/i.test(v.lang || '')) ||
+          (vs || []).find((v) => /arab/i.test(v.name || '')) ||
+          (vs || []).find((v) => /ar/i.test(v.lang || ''));
+        if (arabicVoice) utterance.voice = arabicVoice;
+        let finished = false;
+        utterance.onend = () => { finished = true; };
+        utterance.onerror = () => {
+          if (!finished) speakFallbackAudio(text);
+        };
+        synth.speak(utterance);
       };
-      synth.addEventListener('voiceschanged', handler);
-      setTimeout(() => {
-        if (done) return;
-        done = true;
-        synth.removeEventListener('voiceschanged', handler);
-        doSpeak(synth.getVoices());
-      }, 1500);
+      if (voices && voices.length) {
+        doSpeak(voices);
+      } else {
+        let done = false;
+        const handler = () => {
+          if (done) return;
+          done = true;
+          synth.removeEventListener('voiceschanged', handler);
+          const vs = synth.getVoices();
+          if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
+          else speakFallbackAudio(text);
+        };
+        synth.addEventListener('voiceschanged', handler);
+        setTimeout(() => {
+          if (done) return;
+          done = true;
+          synth.removeEventListener('voiceschanged', handler);
+          const vs = synth.getVoices();
+          if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
+          else speakFallbackAudio(text);
+        }, 1500);
+      }
+    } else {
+      // لا توجد أصوات عربية → استخدم الصوت من السيرفر
+      speakFallbackAudio(text);
     }
   } catch {
     // بعض المتصفحات تمنع النطق بدون تفاعل
+    speakFallbackAudio(text);
+  }
+}
+
+function speakFallbackAudio(text) {
+  if (!text) return;
+  try {
+    const token = getToken();
+    const url = apiUrl(
+      `/api/tts?text=${encodeURIComponent(text)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
+    );
+    const audio = new Audio(url);
+    audio.play().catch(() => {});
+  } catch {
+    // تجاهل
   }
 }
 
