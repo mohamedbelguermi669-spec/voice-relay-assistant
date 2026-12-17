@@ -542,7 +542,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
 async function synthesizeEdgeTTS(text, pitch, rate) {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
   const tts = new MsEdgeTTS();
-  await tts.setMetadata('ar-SA-ZariyahNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  await tts.setMetadata('ar-SA-HamedNeural', OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
   const pitchStr = `${(pitch - 1) * 12 >= 0 ? '+' : ''}${((pitch - 1) * 12).toFixed(1)}st`;
   const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
   const chunks = [];
