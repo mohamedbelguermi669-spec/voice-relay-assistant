@@ -36,8 +36,11 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const TOKEN = String(process.env.TOKEN || process.env.API_TOKEN || '').trim();
 const GEMINI_API_KEY = String(process.env.GEMINI_API_KEY || '').trim();
-const GEMINI_MODEL = String(process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+const GEMINI_MODEL = String(process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite').trim();
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent`;
+// نموذج احتياطي للإجابة المباشرة عن الأسئلة العامة (أكثر ثباتاً من 3.5-flash-lite)
+const GEMINI_DIRECT_MODEL = String(process.env.GEMINI_DIRECT_MODEL || 'gemini-3.1-flash-lite').trim();
+const GEMINI_DIRECT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_DIRECT_MODEL)}:generateContent`;
 
 // ============================================================
 // أدوات مساعدة
@@ -246,7 +249,7 @@ function buildSystemPrompt({ labels, prefs }) {
     '3. إذا قال "أطفئه" أو "شغّله" أو "اقلبه" فافهم الضمير من آخر رسائل المحادثة.',
     '4. إذا قال "شغّل الكل" أو "أطفئ الكل" فاستخدم set_all_relays.',
     '5. إذا سأل عن الحالة فاستخدم get_status.',
-    '6. إذا كان الطلب غير متعلق بالريليهات (سؤال عام، معلومة، وقت، حساب) فأجب باختصار دون استدعاء أدوات التحكم.',
+    '6. إذا كان الطلب غير متعلق بالريليهات (سؤال عام، معلومة، وقت، حساب) فأجب عن السؤال مباشرة بمعلومة مفيدة باختصار دون استدعاء أدوات التحكم. لا ترد بترحيب أو "كيف يمكنني مساعدتك" أو "أنا مساعدك" بدل الجواب.',
     '7. إذا سأل المستخدم عن الطقس/الجو/الحرارة لمدينة فاستدعِ get_weather مع اسم المدينة (مثال: "ما الطقس في الرياض؟" → get_weather(city="الرياض")).',
     '7. لا تخترع أرقام ريليهات غير موجودة؛ الأرقام من 1 إلى 4 فقط.',
     '8. إذا عرف المستخدم ريليه باسم غرض (مثل "سخان الحمام") فهو الريليه الذي ورد في تفضيلاته.',
@@ -384,6 +387,10 @@ async function askGemini({ text, history, labels, prefs }) {
     reply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
   } else if (!reply && removed.length) {
     reply = 'تم حذف التفضيل من الذاكرة.';
+  } else if (!finalActions.length && isGenericGreeting(reply)) {
+    // النموذج رد بترحيب بدل الجواب → أعد السؤال بدون أدوات للحصول على إجابة مباشرة
+    const direct = await askGeminiDirect({ text, history }).catch(() => '');
+    reply = direct && !isGenericGreeting(direct) ? direct : reply || fallbackReply(finalActions, labels);
   } else if (!reply) {
     reply = fallbackReply(finalActions, labels);
   }
@@ -405,9 +412,54 @@ async function askGemini({ text, history, labels, prefs }) {
 
 function cleanReply(value) {
   return String(value || '')
-    .replace(/هل[^؟]*؟/g, '')
+    // احذف جملة السؤال فقط إذا بدأت بكلمة "هل" مستقلة (وليس داخل كلمة مثل "أهلاً")
+    .replace(/(^|[\s،.!؛:])(?:هل\s[^؟]*؟)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// هل الرد مجرد ترحيب أو اعتذار عن الفهم بدل الإجابة عن السؤال؟
+function isGenericGreeting(reply) {
+  const t = String(reply || '').trim();
+  if (!t) return true;
+  if (t.length > 160) return false;
+  if (/(?:غير واضح|لم أفهم|لم افهم|يرجى توضيح|يرجى كتابة سؤالك|لم أتمكن من فهم|لم يتم فهم)/.test(t)) return true;
+  return /^(?:أهلا|أهلاً|مرحبا|مرحباً|السلام عليكم|وعليكم السلام|حياك|يا هلا)/.test(t) &&
+    /(?:كيف يمكنني مساعدتك|كيف أساعدك|كيف أقدر أساعدك|أنا مساعدك|جاهز لمساعدتك|تحت أمرك|بماذا أساعدك|جاهز للإجابة)/.test(t);
+}
+
+// إجابة مباشرة عن سؤال عام بدون أدوات (احتياطي إذا رد النموذج بترحيب)
+async function askGeminiDirect({ text, history }) {
+  const body = {
+    systemInstruction: {
+      parts: [
+        {
+          text: 'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
+        },
+      ],
+    },
+    contents: buildContents(history, text),
+    generationConfig: { temperature: 0.2, maxOutputTokens: 300 },
+  };
+  const response = await fetch(GEMINI_DIRECT_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-goog-api-key': GEMINI_API_KEY,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) return '';
+  const parts = (data?.candidates?.[0]?.content?.parts || []).filter((p) => p && !p.thought);
+  return parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
 }
 
 function normalizeArabic(value) {

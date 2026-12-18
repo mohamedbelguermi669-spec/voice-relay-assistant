@@ -506,7 +506,7 @@ function speak(text, emotion) {
           if ('speechSynthesis' in window) {
             // reuse by calling speak again without nativeSpeech
           }
-          speakFallbackAudio(text);
+          speakFallbackAudio(text, emo);
         });
       }
       return;
@@ -515,7 +515,7 @@ function speak(text, emotion) {
     }
   }
   if (!('speechSynthesis' in window)) {
-    speakFallbackAudio(text);
+    speakFallbackAudio(text, emo);
     return;
   }
   try {
@@ -540,7 +540,7 @@ function speak(text, emotion) {
         let finished = false;
         utterance.onend = () => { finished = true; };
         utterance.onerror = () => {
-          if (!finished) speakFallbackAudio(text);
+          if (!finished) speakFallbackAudio(text, emo);
         };
         synth.speak(utterance);
       };
@@ -554,7 +554,7 @@ function speak(text, emotion) {
           synth.removeEventListener('voiceschanged', handler);
           const vs = synth.getVoices();
           if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
-          else speakFallbackAudio(text);
+          else speakFallbackAudio(text, emo);
         };
         synth.addEventListener('voiceschanged', handler);
         setTimeout(() => {
@@ -563,25 +563,26 @@ function speak(text, emotion) {
           synth.removeEventListener('voiceschanged', handler);
           const vs = synth.getVoices();
           if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
-          else speakFallbackAudio(text);
+          else speakFallbackAudio(text, emo);
         }, 1500);
       }
     } else {
       // لا توجد أصوات عربية → استخدم الصوت من السيرفر
-      speakFallbackAudio(text);
+      speakFallbackAudio(text, emo);
     }
   } catch {
     // بعض المتصفحات تمنع النطق بدون تفاعل
-    speakFallbackAudio(text);
+    speakFallbackAudio(text, emo);
   }
 }
 
-function speakFallbackAudio(text) {
+function speakFallbackAudio(text, emotion) {
   if (!text) return;
+  const emo = emotion || detectEmotion(text);
   try {
     const token = getToken();
     const url = apiUrl(
-      `/api/tts?text=${encodeURIComponent(text)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
+      `/api/tts?text=${encodeURIComponent(text)}&pitch=${encodeURIComponent(emo.pitch)}&rate=${encodeURIComponent(emo.rate)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
     );
     const audio = new Audio(url);
     audio.play().catch(() => {});

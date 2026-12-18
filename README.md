@@ -60,7 +60,7 @@ http://localhost:3000
 | `HOST` | لا | العنوان الذي يستمع عليه السيرفر. اتركه `0.0.0.0` على Render، واستخدم `127.0.0.1` محلياً. |
 | `TOKEN` | نعم للنشر | رمز سري واحد للهاتف والـ ESP32. اجعله طويلاً وعشوائياً (حروف وأرقام بدون رموز خاصة). إذا تُرك فارغاً تُعطَّل الحماية. |
 | `GEMINI_API_KEY` | نعم للذكاء الاصطناعي | مفتاح Google Gemini المجاني. |
-| `GEMINI_MODEL` | لا | افتراضياً `gemini-3.5-flash-lite`. يمكن تغييره إلى `gemini-3.5-flash-lite` لسرعة أعلى. |
+| `GEMINI_MODEL` | لا | افتراضياً `gemini-3.1-flash-lite`. يمكن تغييره إلى `gemini-3.1-flash-lite` أو `gemini-flash-lite-latest`. |
 | `DATA_DIR` | لا | مجلد ملفات الحالة، افتراضياً `./data`. |
 
 ### الحصول على مفتاح Gemini المجاني
@@ -142,7 +142,7 @@ http://localhost:3000
 4. في قسم **Environment Variables** أضف:
    - `TOKEN` = رمز سري طويل من اختيارك
    - `GEMINI_API_KEY` = مفتاح Gemini
-   - `GEMINI_MODEL` = `gemini-3.5-flash-lite` (اختياري)
+   - `GEMINI_MODEL` = `gemini-3.1-flash-lite` (اختياري)
    - لا تضف `PORT`، فـ Render يضبطه تلقائياً.
 5. اضغط **Create Web Service** وانتظر انتهاء النشر. ستحصل على رابط مثل:
    ```
@@ -251,7 +251,7 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
 | «رمز الدخول غير صحيح» | افتح الترس ⚙️ وأدخل نفس `TOKEN` الموجود في `.env` أو في Render. |
 | الميكروفون لا يعمل | استخدم HTTPS أو `localhost`، واسمح للمتصفح بالميكروفون. جرّب Chrome. |
 | ESP32 لا يتصل | تحقق من `SERVER_HOST` (بدون `https://`)، `SERVER_PORT 443`، `SERVER_SSL true`، تطابق `TOKEN`، وأن الواي فاي 2.4GHz. راقب Serial Monitor. |
-| رد Gemini بطيء أو خطأ 502 | تحقق من `GEMINI_API_KEY` وحصة الخطة المجانية، أو جرّب `GEMINI_MODEL=gemini-3.5-flash-lite`. |
+| رد Gemini بطيء أو خطأ 502 | تحقق من `GEMINI_API_KEY` وحصة الخطة المجانية، أو جرّب `GEMINI_MODEL=gemini-3.1-flash-lite`. |
 | السيرفر يستيقظ متأخراً | طبيعي في خطة Render المجانية بعد السكون؛ نبضة ESP32 كل 60 ثانية تمنعه أثناء تشغيل الجهاز. |
 | الريليه يعمل بالعكس | اجعل `RELAY_ACTIVE_LOW true` في كود ESP32. |
 
