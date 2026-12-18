@@ -13,11 +13,15 @@ import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import {
+  DEFAULT_DEVICE,
   RELAY_COUNT,
   adoptRelays,
+  getAllStates,
   getRelays,
   getState,
   hasSavedState,
+  listDevices,
+  sanitizeDevice,
   setAll,
   setRelay,
   toggleRelay,
@@ -192,8 +196,8 @@ function relayLabel(labels, relay) {
   return item.name;
 }
 
-function stateReply(labels) {
-  const relays = getRelays();
+function stateReply(labels, board) {
+  const relays = getRelays(board);
   const parts = relays.map((on, i) => {
     const item = labels.find((l) => l.id === i + 1);
     const name = item ? item.name : `الريليه ${i + 1}`;
@@ -218,11 +222,11 @@ function fallbackReply(actions, labels) {
   return 'تم.';
 }
 
-function buildSystemPrompt({ labels, prefs }) {
+function buildSystemPrompt({ labels, prefs, board }) {
   const relayLines = labels
     .map((l) => `- الريليه ${l.id}: ${l.name}${l.room ? ` — الغرفة: ${l.room}` : ''}`)
     .join('\n');
-  const stateLine = getRelays()
+  const stateLine = getRelays(board)
     .map((on, i) => `الريليه ${i + 1}: ${on ? 'قيد التشغيل' : 'متوقف'}`)
     .join('، ');
   const prefsBlock = prefs.length
@@ -328,9 +332,9 @@ async function fetchWeather(city) {
   }
 }
 
-async function askGemini({ text, history, labels, prefs }) {
+async function askGemini({ text, history, labels, prefs, board }) {
   const body = {
-    systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs }) }] },
+    systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs, board }) }] },
     contents: buildContents(history, text),
     tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
     toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
@@ -382,7 +386,7 @@ async function askGemini({ text, history, labels, prefs }) {
     reply = weatherResults.join(' ');
   } else if (finalActions.some((a) => a.type === 'get')) {
     // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
-    reply = stateReply(labels);
+    reply = stateReply(labels, board);
   } else if (!reply && added.length) {
     reply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
   } else if (!reply && removed.length) {
@@ -488,7 +492,7 @@ function detectRelay(norm) {
   return 0;
 }
 
-function localFallback({ text, labels }) {
+function localFallback({ text, labels, board }) {
   const norm = normalizeArabic(text);
   const added = [];
   const removed = [];
@@ -523,7 +527,7 @@ function localFallback({ text, labels }) {
 
   // استعلام عن الحالة
   if (/الحاله|الوضع|شو شغال|ايش شغال|وين وصلنا/.test(norm)) {
-    return result({ type: 'get' }, stateReply(labels));
+    return result({ type: 'get' }, stateReply(labels, board));
   }
 
   const wantsAll = /الكل|جميع|كلهم|كل الريليهات|كل الريلايات/.test(norm);
@@ -595,6 +599,7 @@ app.get('/api/health', (req, res) => {
     tokenRequired: Boolean(TOKEN),
     relays: getRelays(),
     updatedAt: getState().updatedAt,
+    devices: getAllStates(),
   });
 });
 
@@ -627,6 +632,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
 
   const history = sanitizeHistory(req.body?.history);
   const labels = sanitizeLabels(req.body?.labels);
+  const board = sanitizeDevice(req.body?.board);
 
   // دمج تفضيلات الهاتف مع تفضيلات السيرفر حتى لا يضيع شيء
   const clientPrefs = sanitizePrefTexts(req.body?.preferences);
@@ -651,8 +657,8 @@ app.post('/api/ai', requireAuth, async (req, res) => {
 
   try {
     const result = GEMINI_API_KEY
-      ? await askGemini({ text, history, labels, prefs })
-      : localFallback({ text, labels });
+      ? await askGemini({ text, history, labels, prefs, board })
+      : localFallback({ text, labels, board });
     return res.json({ ok: true, ...result });
   } catch (err) {
     console.error('[ai] فشل طلب Gemini:', err.message);
@@ -823,11 +829,21 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 function statePayload() {
+  const devices = getAllStates();
+  if (!devices[DEFAULT_DEVICE]) {
+    devices[DEFAULT_DEVICE] = { relays: Array(RELAY_COUNT).fill(false), updatedAt: null };
+  }
+  const online = [...new Set([...boards.values()].map((b) => b.device))];
+  const known = [...new Set([...Object.keys(devices), ...online, ...listDevices()])].sort();
+  const base = devices[DEFAULT_DEVICE];
   return JSON.stringify({
     type: 'state',
-    ...getState(),
-    esp32Online: boards.size > 0,
-    esp32Devices: [...boards.values()].map((b) => b.device),
+    relays: base.relays,
+    updatedAt: base.updatedAt,
+    devices,
+    esp32Online: online.length > 0,
+    esp32Devices: online,
+    knownDevices: known,
   });
 }
 
@@ -838,17 +854,19 @@ function broadcastState() {
   }
 }
 
-function sendToBoards(payload) {
+// إرسال أمر إلى لوحات جهاز واحد فقط (كل ESP32 له حالة مستقلة)
+function sendToBoards(payload, board) {
+  const target = sanitizeDevice(board);
   const text = JSON.stringify(payload);
-  for (const ws of boards.keys()) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(text);
+  for (const [ws, info] of boards) {
+    if (info.device === target && ws.readyState === WebSocket.OPEN) ws.send(text);
   }
 }
 
 // دفع حالة السيرفر المحفوظة إلى ESP32 بعد اتصاله
 function syncBoard(ws) {
   if (ws.readyState !== WebSocket.OPEN) return;
-  const relays = getRelays();
+  const relays = getRelays(ws.device);
   for (let i = 0; i < RELAY_COUNT; i++) {
     ws.send(JSON.stringify({ type: 'set', relay: i + 1, state: relays[i] }));
   }
@@ -857,13 +875,14 @@ function syncBoard(ws) {
 // تنفيذ أمر من الهاتف: تحديث الذاكرة + الحفظ + البث + إرسال الأمر إلى ESP32
 function applyPhoneAction(msg) {
   const type = msg?.type;
+  const board = sanitizeDevice(msg?.board);
 
   if (type === 'set') {
     const relay = clampRelay(msg.relay);
     if (!relay) return;
     const state = Boolean(msg.state);
-    setRelay(relay, state);
-    sendToBoards({ type: 'set', relay, state });
+    setRelay(relay, state, board);
+    sendToBoards({ type: 'set', relay, state }, board);
     broadcastState();
     return;
   }
@@ -871,16 +890,16 @@ function applyPhoneAction(msg) {
   if (type === 'toggle') {
     const relay = clampRelay(msg.relay);
     if (!relay) return;
-    const state = toggleRelay(relay);
-    sendToBoards({ type: 'set', relay, state });
+    const state = toggleRelay(relay, board);
+    sendToBoards({ type: 'set', relay, state }, board);
     broadcastState();
     return;
   }
 
   if (type === 'all') {
     const state = Boolean(msg.state);
-    setAll(state);
-    sendToBoards({ type: 'all', state });
+    setAll(state, board);
+    sendToBoards({ type: 'all', state }, board);
     broadcastState();
     return;
   }
@@ -891,11 +910,11 @@ function applyPhoneAction(msg) {
 }
 
 // استقبال حالة فعلية من ESP32
-function handleBoardState(msg) {
+function handleBoardState(msg, ws) {
   if (!Array.isArray(msg?.relays)) return;
   const relays = msg.relays.slice(0, RELAY_COUNT).map((v) => Boolean(v));
   if (relays.length !== RELAY_COUNT) return;
-  const changed = adoptRelays(relays);
+  const changed = adoptRelays(relays, ws.device);
   if (changed) broadcastState();
 }
 
@@ -907,7 +926,7 @@ wss.on('connection', (ws) => {
     boards.set(ws, { device: ws.device, lastSeen: Date.now() });
     console.log(`[ws] ESP32 متصل: ${ws.device} (المتصلون: ${boards.size})`);
     broadcastState(); // إبلاغ الهواتف أن ESP32 متصل
-    if (hasSavedState()) {
+    if (hasSavedState(ws.device)) {
       // حالة السيرفر محفوظة وموثوقة → ادفعها إلى ESP32
       syncBoard(ws);
     } else {
@@ -945,7 +964,7 @@ wss.on('connection', (ws) => {
     }
     if (msg.type === 'pong') return;
     if (msg.type === 'state') {
-      handleBoardState(msg);
+      handleBoardState(msg, ws);
     }
   });
 

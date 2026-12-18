@@ -114,10 +114,19 @@ http://localhost:3000
 
 **رسائل WebSocket:**
 
-- الهاتف → السيرفر: `{"type":"set","relay":1,"state":true}`، `{"type":"toggle","relay":2}`، `{"type":"all","state":false}`، `{"type":"get"}`.
-- السيرفر → الهاتف (عند كل تغيير وعند الاتصال): `{"type":"state","relays":[false,true,false,false],"updatedAt":"...","esp32Online":true,"esp32Devices":["esp32-1"]}`.
-- السيرفر → ESP32: `set` و`toggle` و`all` و`get` و`ping`.
+- الهاتف → السيرفر: `{"type":"set","relay":1,"state":true,"board":"esp32-1"}`، `{"type":"toggle","relay":2,"board":"esp32-1"}`، `{"type":"all","state":false,"board":"esp32-1"}`، `{"type":"get","board":"esp32-1"}`. حقل `board` اختياري وافتراضيه `esp32-1`.
+- السيرفر → الهاتف (عند كل تغيير وعند الاتصال): `{"type":"state","relays":[false,true,false,false],"updatedAt":"...","devices":{"esp32-1":{"relays":[...],"updatedAt":"..."}},"esp32Online":true,"esp32Devices":["esp32-1"],"knownDevices":["esp32-1"]}`.
+- السيرفر → ESP32: `set` و`toggle` و`all` و`get` و`ping` (تُرسل فقط إلى لوحات الجهاز المحدد في `board`).
 - ESP32 → السيرفر: `{"type":"state","relays":[...],"device":"esp32-1"}` و`{"type":"ping"}` (كل 60 ثانية).
+
+### عدة لوحات ESP32 مستقلة
+
+يمكن توصيل أكثر من لوحة ESP32 بالسيرفر، وكل لوحة تتحكم بها بشكل مستقل:
+
+1. في كل لوحة ارفع كود `esp32/esp32_relays.ino` مع `DEVICE_ID` مختلف: `esp32-1`، `esp32-2`، `esp32-3`...
+2. في التطبيق اختر اللوحة من القائمة في الشريط السفلي (بجانب مؤشر الاتصال).
+3. الأوامر الصوتية والأزرار والريليهات المعروضة تخص اللوحة المختارة فقط، وحالة كل لوحة تُحفظ منفصلة في `data/relay-state.json` تحت `devices`.
+4. أسماء الريليهات في `RELAYS` داخل `public/app.js` والتفضيلات المحفوظة مشتركة بين كل اللوحات حالياً.
 
 ---
 
@@ -182,7 +191,7 @@ http://localhost:3000
 #define SERVER_PORT 443
 #define SERVER_SSL true
 #define SERVER_TOKEN "نفس_رمز_TOKEN_في_Render"
-#define DEVICE_ID "esp32-1"
+#define DEVICE_ID "esp32-1"   // معرّف فريد لكل لوحة (esp32-1، esp32-2...)
 
 const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
 #define RELAY_ACTIVE_LOW false

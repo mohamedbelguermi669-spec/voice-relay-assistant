@@ -20,6 +20,7 @@ const KEYS = {
   token: 'sami.token',
   server: 'sami.server',
   deviceId: 'sami.deviceId',
+  board: 'sami.board',
   history: 'sami.history',
   prefs: 'sami.prefs',
 };
@@ -44,6 +45,7 @@ const relayGrid = $('relayGrid');
 const relaySummary = $('relaySummary');
 const espDot = $('espDot');
 const espText = $('espText');
+const boardSelect = $('boardSelect');
 const updatedText = $('updatedText');
 const prefsBtn = $('prefsBtn');
 const settingsBtn = $('settingsBtn');
@@ -73,6 +75,10 @@ const state = {
   relays: RELAYS.map(() => false),
   esp32Online: false,
   esp32Count: 0,
+  boards: [],
+  board: localStorage.getItem(KEYS.board) || 'esp32-1',
+  devices: {},
+  onlineDevices: [],
   processing: false,
   listening: false,
   wsStatus: 'connecting', // connected | connecting | offline
@@ -354,13 +360,36 @@ function safeSend(payload) {
 }
 
 function applyServerState(msg) {
-  if (Array.isArray(msg.relays) && msg.relays.length >= RELAYS.length) {
+  const devices = msg.devices && typeof msg.devices === 'object' ? msg.devices : null;
+  const online = Array.isArray(msg.esp32Devices)
+    ? msg.esp32Devices
+    : msg.esp32Online
+      ? ['esp32-1']
+      : [];
+  const known = Array.isArray(msg.knownDevices) ? msg.knownDevices : [];
+  state.onlineDevices = online;
+  state.esp32Count = online.length;
+
+  if (devices) {
+    state.devices = devices;
+    const ids = [...new Set([...known, ...Object.keys(devices), ...online, state.board])]
+      .filter(Boolean)
+      .sort();
+    state.boards = ids;
+    if (!ids.includes(state.board)) state.board = ids[0] || 'esp32-1';
+  }
+
+  const current = devices ? devices[state.board] : null;
+  if (current && Array.isArray(current.relays) && current.relays.length >= RELAYS.length) {
+    state.relays = current.relays.slice(0, RELAYS.length).map(Boolean);
+  } else if (Array.isArray(msg.relays) && msg.relays.length >= RELAYS.length && state.board === 'esp32-1') {
     state.relays = msg.relays.slice(0, RELAYS.length).map(Boolean);
   }
-  state.esp32Online = Boolean(msg.esp32Online);
-  state.esp32Count = Array.isArray(msg.esp32Devices) ? msg.esp32Devices.length : state.esp32Online ? 1 : 0;
+
+  state.esp32Online = online.includes(state.board);
   updateRelayCards();
-  updateEspUI(msg.updatedAt);
+  renderBoardSelect();
+  updateEspUI(current?.updatedAt || msg.updatedAt);
 }
 
 // ============================================================
@@ -425,13 +454,24 @@ function updateRelayCards() {
   relaySummary.textContent = `${onCount} من ${RELAYS.length} قيد التشغيل`;
 }
 
+function renderBoardSelect() {
+  if (!boardSelect) return;
+  const ids = state.boards.length ? state.boards : [state.board];
+  boardSelect.innerHTML = '';
+  for (const id of ids) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    const online = state.onlineDevices.includes(id);
+    opt.textContent = `${id} — ${online ? 'متصل' : 'غير متصل'}`;
+    boardSelect.appendChild(opt);
+  }
+  boardSelect.value = state.board;
+}
+
 function updateEspUI(updatedAt) {
   espDot.classList.toggle('online', state.esp32Online);
   espDot.classList.toggle('offline', !state.esp32Online);
-  const count = state.esp32Count || (state.esp32Online ? 1 : 0);
-  espText.textContent = state.esp32Online
-    ? `ESP32 متصل${count > 1 ? ` (${count} أجهزة)` : ''}`
-    : 'ESP32 غير متصل';
+  espText.textContent = state.esp32Online ? 'متصل' : 'غير متصل';
   if (updatedAt) {
     const date = new Date(updatedAt);
     if (!Number.isNaN(date.getTime())) {
@@ -786,12 +826,13 @@ micBtn.addEventListener('click', () => {
 // ============================================================
 function executeAction(action) {
   if (!action || !action.type || action.type === 'none') return false;
+  const board = action.board || state.board;
   if (action.type === 'set') {
-    return safeSend({ type: 'set', relay: Number(action.relay), state: Boolean(action.state) });
+    return safeSend({ type: 'set', relay: Number(action.relay), state: Boolean(action.state), board });
   }
-  if (action.type === 'toggle') return safeSend({ type: 'toggle', relay: Number(action.relay) });
-  if (action.type === 'all') return safeSend({ type: 'all', state: Boolean(action.state) });
-  if (action.type === 'get') return safeSend({ type: 'get' });
+  if (action.type === 'toggle') return safeSend({ type: 'toggle', relay: Number(action.relay), board });
+  if (action.type === 'all') return safeSend({ type: 'all', state: Boolean(action.state), board });
+  if (action.type === 'get') return safeSend({ type: 'get', board });
   return false;
 }
 
@@ -816,6 +857,7 @@ async function handleUserCommand(text) {
       body: JSON.stringify({
         text: clean,
         history: priorHistory,
+        board: state.board,
         labels: RELAYS.map(({ id, name, room }) => ({ id, name, room })),
         preferences: prefs.map((p) => p.text),
       }),
@@ -835,9 +877,10 @@ async function handleUserCommand(text) {
     const actions = Array.isArray(data?.actions) && data.actions.length ? data.actions : data?.action ? [data.action] : [];
     for (const action of actions) {
       if (!action || !action.type || action.type === 'none') continue;
-      if (!executeAction(action)) {
+      const scoped = { ...action, board: state.board };
+      if (!executeAction(scoped)) {
         reply = 'الأمر جاهز لكن الاتصال بالسيرفر انقطع. سأرسله تلقائياً عند عودة الاتصال.';
-        pendingAction = action;
+        pendingAction = scoped;
         break;
       }
     }
@@ -881,7 +924,7 @@ relayGrid.addEventListener('click', (event) => {
   // تحديث متفائل ثم تأكيد من السيرفر
   state.relays[id - 1] = !state.relays[id - 1];
   updateRelayCards();
-  if (!safeSend({ type: 'toggle', relay: id })) {
+  if (!safeSend({ type: 'toggle', relay: id, board: state.board })) {
     state.relays[id - 1] = !state.relays[id - 1];
     updateRelayCards();
     toast('تعذّر إرسال الأمر. حاول مرة أخرى');
@@ -905,15 +948,15 @@ function quickCommand(kind) {
   if (kind === 'all-on') {
     userText = 'شغّل الكل';
     reply = 'تم تشغيل جميع الريليهات.';
-    action = { type: 'all', state: true };
+    action = { type: 'all', state: true, board: state.board };
   } else if (kind === 'all-off') {
     userText = 'أطفئ الكل';
     reply = 'تم إطفاء جميع الريليهات.';
-    action = { type: 'all', state: false };
+    action = { type: 'all', state: false, board: state.board };
   } else if (kind === 'status') {
     userText = 'ما الحالة؟';
     reply = `الحالة الحالية: ${stateSummary()}.`;
-    action = { type: 'get' };
+    action = { type: 'get', board: state.board };
   } else {
     return;
   }
@@ -932,6 +975,25 @@ function quickCommand(kind) {
   pushHistory('user', userText);
   pushHistory('assistant', reply);
   speak(reply);
+}
+
+// ============================================================
+// اختيار لوحة ESP32 (كل لوحة لها حالة مستقلة)
+// ============================================================
+if (boardSelect) {
+  boardSelect.addEventListener('change', () => {
+    state.board = boardSelect.value || 'esp32-1';
+    localStorage.setItem(KEYS.board, state.board);
+    const current = state.devices[state.board];
+    if (current && Array.isArray(current.relays)) {
+      state.relays = current.relays.slice(0, RELAYS.length).map(Boolean);
+    }
+    state.esp32Online = state.onlineDevices.includes(state.board);
+    updateRelayCards();
+    renderBoardSelect();
+    updateEspUI(current?.updatedAt || null);
+    safeSend({ type: 'get', board: state.board });
+  });
 }
 
 // ============================================================
@@ -1152,6 +1214,7 @@ function boot() {
   consumeTokenFromUrl();
 
   buildRelayCards();
+  renderBoardSelect();
   restoreBubble();
   renderPrefs();
 
