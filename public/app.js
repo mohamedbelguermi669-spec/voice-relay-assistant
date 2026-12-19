@@ -24,7 +24,7 @@ const KEYS = {
   boardNames: 'sami.boardNames',
 };
 
-const HISTORY_LIMIT = 10;
+const HISTORY_LIMIT = 20;
 const PREFS_LIMIT = 100;
 
 // لغة المساعد: ar أو en
@@ -189,6 +189,26 @@ function saveHistory() {
 }
 
 let history = loadHistory();
+
+// جلب آخر المحادثات المحفوظة على السيرفر (تظهر أيضاً من جهاز آخر أو بعد مسح المتصفح)
+async function syncHistory() {
+  try {
+    const data = await api('/api/history');
+    const serverItems = Array.isArray(data?.messages) ? data.messages : [];
+    if (!serverItems.length) return;
+    history = serverItems
+      .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string' && m.text.trim())
+      .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 600), ts: Number(m.ts) || Date.now() }))
+      .slice(-HISTORY_LIMIT);
+    saveHistory();
+    restoreBubble();
+  } catch (err) {
+    if (err.status === 401 && !tokenDialogShown) {
+      tokenDialogShown = true;
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
+    }
+  }
+}
 
 function pushHistory(role, text) {
   history.push({ role, text, ts: Date.now() });
@@ -1183,7 +1203,7 @@ if (boardSelect) {
 // ============================================================
 // المحادثة: مسح
 // ============================================================
-clearChatBtn.addEventListener('click', () => {
+clearChatBtn.addEventListener('click', async () => {
   history = [];
   saveHistory();
   setBubble(
@@ -1191,6 +1211,15 @@ clearChatBtn.addEventListener('click', () => {
     t('تم مسح المحادثة. أنا جاهز لأمر جديد.', 'Chat cleared. I am ready for a new command.'),
   );
   aiState.textContent = '';
+  try {
+    await api('/api/history', { method: 'DELETE' });
+  } catch (err) {
+    if (err.status === 401) {
+      tokenDialogShown = true;
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
+      return;
+    }
+  }
   toast(t('تم مسح المحادثة', 'Chat cleared'));
 });
 
@@ -1352,6 +1381,7 @@ saveTokenBtn.addEventListener('click', () => {
   toast(t('تم حفظ الإعدادات، جارٍ إعادة الاتصال', 'Settings saved, reconnecting'));
   reconnectNow();
   syncPreferences();
+  syncHistory();
 });
 
 tokenInput.addEventListener('keydown', (event) => {
@@ -1612,6 +1642,7 @@ function boot() {
 
   connectWS();
   syncPreferences();
+  syncHistory();
   registerServiceWorker();
 }
 

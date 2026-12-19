@@ -33,6 +33,7 @@ import {
   removePreference,
   removePreferenceByText,
 } from './preferences.js';
+import { addExchange, clearHistory, listHistory } from './history.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -155,7 +156,7 @@ const TOOL_DECLARATIONS = [
   },
 ];
 
-function sanitizeHistory(raw) {
+function sanitizeHistory(raw, limit = 10) {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(
@@ -165,8 +166,19 @@ function sanitizeHistory(raw) {
         typeof m.text === 'string' &&
         m.text.trim(),
     )
-    .slice(-10)
+    .slice(-limit)
     .map((m) => ({ role: m.role, text: m.text.trim().slice(0, 600) }));
+}
+
+// عدد الرسائل السابقة التي تُرسل إلى الذكاء الاصطناعي لفهم السياق
+const AI_HISTORY_LIMIT = 20;
+
+function recordExchange(userText, replyText) {
+  try {
+    addExchange(userText, replyText);
+  } catch (err) {
+    console.warn('[history] تعذر حفظ المحادثة:', err.message);
+  }
 }
 
 function sanitizeLabels(raw) {
@@ -838,12 +850,24 @@ app.delete('/api/preferences', requireAuth, (req, res) => {
   res.json({ ok: true, preferences: [] });
 });
 
+// ---------- ذاكرة المحادثة (آخر الرسائل على السيرفر) ----------
+app.get('/api/history', requireAuth, (req, res) => {
+  res.json({ ok: true, messages: listHistory() });
+});
+
+app.delete('/api/history', requireAuth, (req, res) => {
+  clearHistory();
+  res.json({ ok: true, messages: [] });
+});
+
 // ---------- المساعد الذكي ----------
 app.post('/api/ai', requireAuth, async (req, res) => {
   const text = String(req.body?.text ?? '').trim().slice(0, 500);
   if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
 
-  const history = sanitizeHistory(req.body?.history);
+  // السيرفر هو المرجع: يستخدم آخر رسائله المحفوظة، وإن لم توجد بعد يستخدم ما أرسله الهاتف
+  const storedHistory = sanitizeHistory(listHistory(), AI_HISTORY_LIMIT);
+  const history = storedHistory.length ? storedHistory : sanitizeHistory(req.body?.history, AI_HISTORY_LIMIT);
   const labels = sanitizeLabels(req.body?.labels);
   const board = sanitizeDevice(req.body?.board);
   const lang = req.body?.lang === 'en' ? 'en' : 'ar';
@@ -865,6 +889,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
     const city = weatherMatch[1].trim().replace(/[؟?!.]/g, '').trim();
     if (city) {
       const reply = await fetchWeather(city, lang);
+      recordExchange(text, reply);
       return res.json({ ok: true, source: 'weather', action: { type: 'none' }, actions: [], reply, addedPreferences: [], removedPreferences: [] });
     }
   }
@@ -875,6 +900,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
       : GEMINI_API_KEY
         ? await askGemini({ text, history, labels, prefs, board, lang })
         : localFallback({ text, labels, board, lang });
+    recordExchange(text, result?.reply);
     return res.json({ ok: true, ...result });
   } catch (err) {
     if (err?.errorType === 'insufficient_quota') {
