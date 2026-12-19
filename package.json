@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "مساعد صوتي عربي للتحكم في 4 ريليهات عبر ESP32 — Node.js + Express + WebSocket + Gemini + PWA",
+  "description": "مساعد صوتي عربي للتحكم في ريليه واحد عبر ESP32 — Node.js + Express + WebSocket + Gemini + PWA",
   "main": "server.js",
   "engines": {
     "node": ">=18"

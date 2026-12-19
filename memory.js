@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const RELAY_COUNT = 4;
+export const RELAY_COUNT = 1;
 export const DEFAULT_DEVICE = 'esp32-1';
 
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data');

@@ -5,9 +5,6 @@
 // ============================================================
 const RELAYS = [
   { id: 1, name: 'إضاءة الصالة', nameEn: 'Living room light', room: 'الصالة', roomEn: 'Living room', icon: 'bulb' },
-  { id: 2, name: 'إضاءة المطبخ', nameEn: 'Kitchen light', room: 'المطبخ', roomEn: 'Kitchen', icon: 'bulb' },
-  { id: 3, name: 'سخان الحمام', nameEn: 'Bathroom heater', room: 'الحمام', roomEn: 'Bathroom', icon: 'heater' },
-  { id: 4, name: 'مروحة الغرفة', nameEn: 'Bedroom fan', room: 'غرفة النوم', roomEn: 'Bedroom', icon: 'fan' },
 ];
 
 const ICONS = {
@@ -1006,14 +1003,15 @@ function quickCommand(kind) {
   let reply = '';
   let action = null;
 
-  if (kind === 'all-on') {
-    userText = t('شغّل الكل', 'Turn all on');
-    reply = t('تم تشغيل جميع الريليهات.', 'All relays are on.');
-    action = { type: 'all', state: true, board: state.board };
-  } else if (kind === 'all-off') {
-    userText = t('أطفئ الكل', 'Turn all off');
-    reply = t('تم إطفاء جميع الريليهات.', 'All relays are off.');
-    action = { type: 'all', state: false, board: state.board };
+  const mainName = relayName(RELAYS[0]);
+  if (kind === 'on') {
+    userText = t(`شغّل ${mainName}`, `Turn on ${mainName}`);
+    reply = t(`تم تشغيل ${mainName}.`, `Turned on ${mainName}.`);
+    action = { type: 'set', relay: 1, state: true, board: state.board };
+  } else if (kind === 'off') {
+    userText = t(`أطفئ ${mainName}`, `Turn off ${mainName}`);
+    reply = t(`تم إطفاء ${mainName}.`, `Turned off ${mainName}.`);
+    action = { type: 'set', relay: 1, state: false, board: state.board };
   } else if (kind === 'status') {
     userText = t('ما الحالة؟', 'What is the status?');
     reply = t(`الحالة الحالية: ${stateSummary()}.`, `Current state: ${stateSummary()}.`);
@@ -1028,7 +1026,7 @@ function quickCommand(kind) {
   }
 
   if (kind !== 'status') {
-    state.relays = RELAYS.map(() => action.state);
+    state.relays[0] = action.state;
     updateRelayCards();
   }
 
@@ -1064,7 +1062,7 @@ clearChatBtn.addEventListener('click', () => {
   history = [];
   saveHistory();
   setBubble(
-    t('قل: شغّل إضاءة المطبخ', 'Say: turn on the kitchen light'),
+    t('قل: شغّل الإضاءة', 'Say: turn on the light'),
     t('تم مسح المحادثة. أنا جاهز لأمر جديد.', 'Chat cleared. I am ready for a new command.'),
   );
   aiState.textContent = '';
@@ -1080,8 +1078,8 @@ function renderPrefs() {
     const empty = document.createElement('li');
     empty.className = 'prefs-empty';
     empty.textContent = t(
-      'لا توجد تفضيلات محفوظة بعد. قل مثلاً: الريليه الثاني اسمه سخان الحمام.',
-      'No saved preferences yet. Say for example: relay 2 is the bathroom heater.',
+      'لا توجد تفضيلات محفوظة بعد. قل مثلاً: الريليه اسمه إضاءة المدخل.',
+      'No saved preferences yet. Say for example: relay 1 is the entrance light.',
     );
     prefsList.appendChild(empty);
     clearPrefsBtn.hidden = true;
@@ -1310,14 +1308,14 @@ const UI_EN = {
   'اضغط للتحدث': 'Tap to speak',
   'اضغط على الميكروفون وقل أمرك': 'Tap the microphone and say your command',
   'أنت': 'You',
-  'قل: شغّل إضاءة المطبخ': 'Say: turn on the kitchen light',
+  'قل: شغّل الإضاءة': 'Say: turn on the light',
   'المساعد': 'Assistant',
   'أنا جاهز. اضغط الميكروفون وتحدّث بالأمر.': 'I am ready. Tap the microphone and speak your command.',
   'مسح المحادثة': 'Clear chat',
   'الريليهات': 'Relays',
   'أوامر سريعة': 'Quick commands',
-  'شغّل الكل': 'Turn all on',
-  'أطفئ الكل': 'Turn all off',
+  'شغّل': 'Turn on',
+  'أطفئ': 'Turn off',
   'ما الحالة؟': 'Status?',
   'اختر لوحة ESP32': 'Select ESP32 board',
   'غير متصل': 'Offline',

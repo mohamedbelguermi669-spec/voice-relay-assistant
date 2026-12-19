@@ -1,6 +1,6 @@
 /*
  * ============================================================
- *  المساعد الصوتي — ESP32 + 4 ريليهات
+ *  المساعد الصوتي — ESP32 + ريليه واحد
  * ============================================================
  *  المكتبات المطلوبة (من Arduino Library Manager):
  *    - WebSockets        (links2004/arduinoWebSockets)
@@ -62,8 +62,8 @@
 // ============================================================
 // 3) إعدادات الريليهات — عدّل هنا
 // ============================================================
-#define RELAY_COUNT 4
-const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
+#define RELAY_COUNT 1
+const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 #define RELAY_ACTIVE_LOW false   // true إذا كانت وحدتك تعمل بمستوى منخفض (LOW = تشغيل)
 
 #define PING_INTERVAL_MS 60000UL // نبضة إبقاء السيرفر مستيقظاً كل 60 ثانية
@@ -78,7 +78,7 @@ WebSocketsClient wsClient;
 WiFiManager wm;
 Preferences prefs;
 
-bool relayState[RELAY_COUNT] = {false, false, false, false};
+bool relayState[RELAY_COUNT] = {false};
 unsigned long lastPing = 0;
 unsigned long lastWifiTry = 0;
 uint16_t wifiRetries = 0;

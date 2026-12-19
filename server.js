@@ -87,11 +87,11 @@ function requireAuth(req, res, next) {
 const TOOL_DECLARATIONS = [
   {
     name: 'control_relay',
-    description: 'تشغيل أو إطفاء أو قلب حالة ريليه واحد محدد من 1 إلى 4.',
+    description: 'تشغيل أو إطفاء أو قلب حالة الريليه (يوجد ريليه واحد برقم 1).',
     parameters: {
       type: 'OBJECT',
       properties: {
-        relay: { type: 'INTEGER', description: 'رقم الريليه من 1 إلى 4' },
+        relay: { type: 'INTEGER', description: 'رقم الريليه: 1 فقط' },
         action: {
           type: 'STRING',
           enum: ['on', 'off', 'toggle'],
@@ -103,7 +103,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: 'set_all_relays',
-    description: 'تشغيل جميع الريليهات الأربعة أو إطفاؤها كلها.',
+    description: 'تشغيل الريليه أو إطفاؤه (يوجد ريليه واحد).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -114,7 +114,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: 'get_status',
-    description: 'استعلام عن حالة الريليهات الأربعة الحالية.',
+    description: 'استعلام عن حالة الريليه الحالية.',
   },
   {
     name: 'remember_preference',
@@ -125,7 +125,7 @@ const TOOL_DECLARATIONS = [
       properties: {
         text: {
           type: 'STRING',
-          description: 'جملة قصيرة واضحة بالعربية تصف التفضيل، مثل: الريليه الثاني اسمه سخان الحمام',
+                      description: 'جملة قصيرة واضحة بالعربية تصف التفضيل، مثل: الريليه اسمه إضاءة المدخل',
         },
       },
       required: ['text'],
@@ -217,8 +217,8 @@ function fallbackReply(actions, labels, lang, board) {
   const action = actions[0];
   if (!action || action.type === 'none') {
     return en
-      ? 'I did not understand. Try: turn on relay one, or turn all off.'
-      : 'لم أفهم الأمر. جرّب: شغّل الريليه الأول، أو أطفئ الكل.';
+      ? 'I did not understand. Try: turn on the light, or turn it off.'
+      : 'لم أفهم الأمر. جرّب: شغّل الإضاءة، أو أطفئها.';
   }
   if (action.type === 'get') return stateReply(labels, board, lang);
   if (action.type === 'all') {
@@ -251,7 +251,7 @@ function buildSystemPrompt({ labels, prefs, board, lang }) {
     : '- لا توجد تفضيلات محفوظة.';
 
   return [
-    'أنت "المساعد الصوتي"، مساعد صوتي عربي ذكي. تتحكم في 4 ريليهات عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
+    'أنت "المساعد الصوتي"، مساعد صوتي عربي ذكي. تتحكم في ريليه واحد عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
     lang === 'en'
       ? 'The user is using English. Understand English commands and always reply in English, very short (one or two sentences), suitable for speech.'
       : 'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
@@ -274,7 +274,7 @@ function buildSystemPrompt({ labels, prefs, board, lang }) {
     '5. إذا سأل عن الحالة فاستخدم get_status.',
     '6. إذا كان الطلب غير متعلق بالريليهات (سؤال عام، معلومة، وقت، حساب) فأجب عن السؤال مباشرة بمعلومة مفيدة باختصار دون استدعاء أدوات التحكم. لا ترد بترحيب أو "كيف يمكنني مساعدتك" أو "أنا مساعدك" بدل الجواب.',
     '7. إذا سأل المستخدم عن الطقس/الجو/الحرارة لمدينة فاستدعِ get_weather مع اسم المدينة (مثال: "ما الطقس في الرياض؟" → get_weather(city="الرياض")).',
-    '7. لا تخترع أرقام ريليهات غير موجودة؛ الأرقام من 1 إلى 4 فقط.',
+    '8. يوجد ريليه واحد فقط برقم 1. لا تخترع أرقاماً أخرى.',
     '8. إذا عرف المستخدم ريليه باسم غرض (مثل "سخان الحمام") فهو الريليه الذي ورد في تفضيلاته.',
   ].join('\n');
 }
@@ -650,25 +650,29 @@ function normalizeArabic(value) {
 }
 
 function detectRelay(norm) {
+  let n = 0;
   let match = norm.match(/(?:ريليه|ريلاي|relay|رقم|number)\s*([1-4])/);
-  if (match) return Number(match[1]);
-  const enWord = norm.match(/\b(one|two|three|four|first|second|third|fourth|1st|2nd|3rd|4th)\b/);
-  if (/(?:ريليه|ريلاي|relay|number)\b/.test(norm) && enWord) {
-    const map = { one: 1, two: 2, three: 3, four: 4, first: 1, second: 2, third: 3, fourth: 4, '1st': 1, '2nd': 2, '3rd': 3, '4th': 4 };
-    const n = map[enWord[1]];
-    if (n) return n;
+  if (match) n = Number(match[1]);
+  if (!n) {
+    const enWord = norm.match(/\b(one|two|three|four|first|second|third|fourth|1st|2nd|3rd|4th)\b/);
+    if (/(?:ريليه|ريلاي|relay|number)\b/.test(norm) && enWord) {
+      const map = { one: 1, two: 2, three: 3, four: 4, first: 1, second: 2, third: 3, fourth: 4, '1st': 1, '2nd': 2, '3rd': 3, '4th': 4 };
+      n = map[enWord[1]] || 0;
+    }
   }
-  if (/الاول|اول|واحد/.test(norm)) return 1;
-  if (/الثاني|ثاني|اثنين|اثنان/.test(norm)) return 2;
-  if (/الثالث|ثالث|ثلاثه|ثلاث/.test(norm)) return 3;
-  if (/الرابع|رابع|اربعه|اربع/.test(norm)) return 4;
-  if (/\bfirst\b|\b1st\b/.test(norm)) return 1;
-  if (/\bsecond\b|\b2nd\b/.test(norm)) return 2;
-  if (/\bthird\b|\b3rd\b/.test(norm)) return 3;
-  if (/\bfourth\b|\b4th\b/.test(norm)) return 4;
-  match = norm.match(/\b([1-4])\b/);
-  if (match) return Number(match[1]);
-  return 0;
+  if (!n && /الاول|اول|واحد/.test(norm)) n = 1;
+  if (!n && /الثاني|ثاني|اثنين|اثنان/.test(norm)) n = 2;
+  if (!n && /الثالث|ثالث|ثلاثه|ثلاث/.test(norm)) n = 3;
+  if (!n && /الرابع|رابع|اربعه|اربع/.test(norm)) n = 4;
+  if (!n && /\bfirst\b|\b1st\b/.test(norm)) n = 1;
+  if (!n && /\bsecond\b|\b2nd\b/.test(norm)) n = 2;
+  if (!n && /\bthird\b|\b3rd\b/.test(norm)) n = 3;
+  if (!n && /\bfourth\b|\b4th\b/.test(norm)) n = 4;
+  if (!n) {
+    match = norm.match(/\b([1-4])\b/);
+    if (match) n = Number(match[1]);
+  }
+  return n >= 1 && n <= RELAY_COUNT ? n : 0;
 }
 
 function localFallback({ text, labels, board, lang }) {
@@ -687,7 +691,7 @@ function localFallback({ text, labels, board, lang }) {
 
   // تفضيل: "الريليه الثاني اسمه سخان الحمام" / "relay 2 is the bathroom heater"
   const prefMatch =
-    norm.match(/الريليه\s+(الاول|الثاني|الثالث|الرابع|[1-4])\s+(?:اسمه|اسمها|اسم|هو|هي|لـ|ل)\s+(.+)/) ||
+    norm.match(/الريليه\s+(?:(?:الاول|الثاني|الثالث|الرابع|[1-4])\s+)?(?:اسمه|اسمها|اسم|هو|هي)\s+(.+)/) ||
     norm.match(/\brelay\s+([1-4]|one|two|three|four)\s+(?:is\s+)?(?:named|called|is)\s+(.+)/);
   if (prefMatch) {
     const item = addPreference(text.trim());
@@ -725,7 +729,10 @@ function localFallback({ text, labels, board, lang }) {
     return result(null, en ? 'Do you want to turn all on or all off?' : 'هل تريد تشغيل الكل أم إطفاء الكل؟');
   }
 
-  const relay = detectRelay(norm);
+  // مع ريليه واحد: الأوامر بلا رقم (مثل "شغّل الإضاءة") تخص الريليه 1،
+  // لكن إن ذُكر رقم آخر صريحاً (مثل "شغّل الريليه الثاني") فلا ننفذ شيئاً.
+  const mentionsOtherRelay = /(?:ريليه|ريلاي|relay)\s*(?:رقم\s*)?(?:[0-9١-٤]|one|two|three|four|first|second|third|fourth|الاول|الثاني|الثالث|الرابع|اول|ثاني|ثالث|رابع)/.test(norm);
+  const relay = detectRelay(norm) || (RELAY_COUNT === 1 && !mentionsOtherRelay ? 1 : 0);
   if (relay) {
     if (wantsToggle) {
       return result({ type: 'toggle', relay }, en ? `Toggled ${relayLabel(labels, relay, 'en')}.` : `تم قلب حالة ${relayLabel(labels, relay)}.`);

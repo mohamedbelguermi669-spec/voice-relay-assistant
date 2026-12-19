@@ -1,4 +1,4 @@
-# المساعد الصوتي — تحكّم في 4 ريليهات عبر ESP32
+# المساعد الصوتي — تحكّم في ريليه واحد عبر ESP32
 
 مساعد صوتي عربي يشبه أليكسا: تتكلم بالأمر في تطبيق الهاتف (PWA)، يفهم الأمر عبر Google Gemini، ثم يُرسل الأمر إلى ESP32 عبر WebSocket لتشغيل الريليهات.
 
@@ -6,7 +6,7 @@
 الهاتف (PWA) ──HTTP /api/ai──► السيرفر (Node.js) ──► Google Gemini
      │                                │
      └──────── WebSocket /ws/phone ───┤
-                                      └── WebSocket /ws/esp32 ──► ESP32 + 4 ريليهات
+                                      └── WebSocket /ws/esp32 ──► ESP32 + ريليه واحد
 ```
 
 ## هيكل المشروع
@@ -100,20 +100,20 @@ http://localhost:3000
 {
   "text": "أطفئه",
   "history": [
-    { "role": "user", "text": "شغّل ريليه المطبخ" },
-    { "role": "assistant", "text": "تم تشغيل إضاءة المطبخ." }
+    { "role": "user", "text": "شغّل الإضاءة" },
+    { "role": "assistant", "text": "تم تشغيل إضاءة الصالة." }
   ],
-  "labels": [{ "id": 2, "name": "إضاءة المطبخ", "room": "المطبخ" }],
-  "preferences": ["الريليه الثاني اسمه سخان الحمام"]
+  "labels": [{ "id": 1, "name": "إضاءة الصالة", "room": "الصالة" }],
+  "preferences": ["الريليه اسمه إضاءة المدخل"]
 }
 
 // الرد
 {
   "ok": true,
   "source": "gemini",
-  "action": { "type": "set", "relay": 2, "state": false },
-  "actions": [{ "type": "set", "relay": 2, "state": false }],
-  "reply": "تم إطفاء إضاءة المطبخ.",
+  "action": { "type": "set", "relay": 1, "state": false },
+  "actions": [{ "type": "set", "relay": 1, "state": false }],
+  "reply": "تم إطفاء إضاءة الصالة.",
   "addedPreferences": [],
   "removedPreferences": []
 }
@@ -123,10 +123,10 @@ http://localhost:3000
 
 **رسائل WebSocket:**
 
-- الهاتف → السيرفر: `{"type":"set","relay":1,"state":true,"board":"esp32-1"}`، `{"type":"toggle","relay":2,"board":"esp32-1"}`، `{"type":"all","state":false,"board":"esp32-1"}`، `{"type":"get","board":"esp32-1"}`، `{"type":"wifi","ssid":"...","password":"...","board":"esp32-1"}`. حقل `board` اختياري وافتراضيه `esp32-1`.
-- السيرفر → الهاتف (عند كل تغيير وعند الاتصال): `{"type":"state","relays":[false,true,false,false],"updatedAt":"...","devices":{"esp32-1":{"relays":[...],"updatedAt":"..."}},"esp32Online":true,"esp32Devices":["esp32-1"],"knownDevices":["esp32-1"]}`، ونتيجة تغيير الواي فاي: `{"type":"wifi_result","ok":true,"board":"esp32-1","message":"..."}`.
+- الهاتف → السيرفر: `{"type":"set","relay":1,"state":true,"board":"esp32-1"}`، `{"type":"toggle","relay":1,"board":"esp32-1"}`، `{"type":"all","state":false,"board":"esp32-1"}`، `{"type":"get","board":"esp32-1"}`، `{"type":"wifi","ssid":"...","password":"...","board":"esp32-1"}`. حقل `board` اختياري وافتراضيه `esp32-1`.
+- السيرفر → الهاتف (عند كل تغيير وعند الاتصال): `{"type":"state","relays":[false],"updatedAt":"...","devices":{"esp32-1":{"relays":[false],"updatedAt":"..."}},"esp32Online":true,"esp32Devices":["esp32-1"],"knownDevices":["esp32-1"]}`، ونتيجة تغيير الواي فاي: `{"type":"wifi_result","ok":true,"board":"esp32-1","message":"..."}`.
 - السيرفر → ESP32: `set` و`toggle` و`all` و`get` و`ping` و`wifi` (تُرسل فقط إلى لوحات الجهاز المحدد في `board`).
-- ESP32 → السيرفر: `{"type":"state","relays":[...],"device":"esp32-1"}`، `{"type":"wifi_ack","ok":true,"device":"esp32-1"}`، و`{"type":"ping","device":"esp32-1"}` (كل 60 ثانية).
+- ESP32 → السيرفر: `{"type":"state","relays":[true],"device":"esp32-1"}`، `{"type":"wifi_ack","ok":true,"device":"esp32-1"}`، و`{"type":"ping","device":"esp32-1"}` (كل 60 ثانية).
 
 ### عدة لوحات ESP32 مستقلة
 
@@ -204,12 +204,12 @@ http://localhost:3000
 #define SERVER_TOKEN "نفس_رمز_TOKEN_في_Render"
 #define DEVICE_ID "esp32-1"   // معرّف فريد لكل لوحة (esp32-1، esp32-2...)
 
-const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
+const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 #define RELAY_ACTIVE_LOW false
 ```
 
 - لا تكتب اسم شبكة الواي فاي ولا كلمة مرورها في الكود. تُضبط من الهاتف (انظر الأسفل).
-- دبابيس 26 و27 و32 و33 هي الافتراضية ويمكن تغييرها.
+- الدبوس 26 هو الافتراضي ويمكن تغييره.
 - إذا كانت وحدة الريليه تعمل بـ LOW (شائعة في الوحدات الصينية) اجعل `RELAY_ACTIVE_LOW true`.
 - ESP32 يدعم 2.4GHz فقط في الواي فاي.
 
@@ -266,7 +266,7 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
 لا تشغّل ملفات الريليه مباشرة من دبابيس ESP32. استخدم **وحدة ريليه جاهزة** (Relay Module) بها ترانزستور وديود حماية:
 
 - `VCC` للوحدة من 5V مناسب (حسب الوحدة)، و`GND` مشترك مع ESP32.
-- `IN1..IN4` إلى الدبابيس 26، 27، 32، 33.
+- `IN1` إلى الدبوس 26، و`IN2..IN4` تبقى غير موصولة (يوجد ريليه واحد).
 - أحمال 220V تمر عبر نقاط `COM` و`NO` في الريليه فقط، مع فصل الكهرباء قبل التوصيل.
 
 ---
@@ -275,9 +275,9 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
 
 | الطبقة | المكان | الملف/المفتاح | ماذا تحفظ | متى تُمسح |
 | --- | --- | --- | --- | --- |
-| المحادثة | الهاتف فقط | `localStorage` بالمفتاح `sami.history` | آخر 10 رسائل (كلامك وردود المساعد) وتُرسل مع كل طلب إلى `/api/ai` لفهم السياق مثل «أطفئه» بعد «شغّل ريليه المطبخ» | زر **مسح المحادثة** في بطاقة المساعد، أو مسح بيانات المتصفح |
-| التفضيلات | الهاتف + السيرفر | `localStorage` بالمفتاح `sami.prefs` + `data/preferences.json` عبر `preferences.js` | الأسماء والأغراض التي ذكرتها (مثل «الريليه الثاني اسمه سخان الحمام»). تُرسل ضمن تعليمات النظام إلى Gemini مع كل طلب | زر **حذف** أو **حذف الكل** في نافذة التفضيلات (أيقونة الشرائح أعلى الصفحة)، أو أمر «انسَ…» |
-| حالة الريليهات | السيرفر + ESP32 + الهاتف | `data/relay-state.json` عبر `memory.js` + فلاش ESP32 (NVS عبر `Preferences.h` باسم `relays`) | آخر حالة تشغيل/إطفاء للريليهات الأربعة | السيرفر: يفقد الملف عند إعادة نشر Render المجانية (وحينها تُعتمد حالة ESP32). ESP32: تبقى بعد انقطاع الكهرباء، وتُمسح فقط بمسح الفلاش أو أمر Erase Flash. |
+| المحادثة | الهاتف فقط | `localStorage` بالمفتاح `sami.history` | آخر 10 رسائل (كلامك وردود المساعد) وتُرسل مع كل طلب إلى `/api/ai` لفهم السياق مثل «أطفئه» بعد «شغّل الإضاءة» | زر **مسح المحادثة** في بطاقة المساعد، أو مسح بيانات المتصفح |
+| التفضيلات | الهاتف + السيرفر | `localStorage` بالمفتاح `sami.prefs` + `data/preferences.json` عبر `preferences.js` | الأسماء والأغراض التي ذكرتها (مثل «الريليه اسمه إضاءة المدخل»). تُرسل ضمن تعليمات النظام إلى Gemini مع كل طلب | زر **حذف** أو **حذف الكل** في نافذة التفضيلات (أيقونة الشرائح أعلى الصفحة)، أو أمر «انسَ…» |
+| حالة الريليهات | السيرفر + ESP32 + الهاتف | `data/relay-state.json` عبر `memory.js` + فلاش ESP32 (NVS عبر `Preferences.h` باسم `relays`) | آخر حالة تشغيل/إطفاء للريليه | السيرفر: يفقد الملف عند إعادة نشر Render المجانية (وحينها تُعتمد حالة ESP32). ESP32: تبقى بعد انقطاع الكهرباء، وتُمسح فقط بمسح الفلاش أو أمر Erase Flash. |
 
 كيف تعمل المزامنة:
 

@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#070b1a" />
-    <meta name="description" content="مساعد صوتي ذكي للتحكم في 4 ريليهات عبر ESP32" />
+    <meta name="description" content="مساعد صوتي ذكي للتحكم في ريليه واحد عبر ESP32" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -82,7 +82,7 @@
           <div class="bubble" id="bubble" aria-live="polite">
             <div class="bubble-row user">
               <span class="who">أنت</span>
-              <p id="userText">قل: شغّل إضاءة المطبخ</p>
+              <p id="userText">قل: شغّل الإضاءة</p>
             </div>
             <div class="bubble-row ai">
               <span class="who">المساعد</span>
@@ -105,18 +105,18 @@
         </section>
 
         <section class="quick" aria-label="أوامر سريعة">
-          <button class="quick-btn on" type="button" data-quick="all-on">
+          <button class="quick-btn on" type="button" data-quick="on">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
             </svg>
-            شغّل الكل
+            شغّل
           </button>
-          <button class="quick-btn off" type="button" data-quick="all-off">
+          <button class="quick-btn off" type="button" data-quick="off">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v9" />
               <path d="M6.3 6.8a8 8 0 1 0 11.4 0" />
             </svg>
-            أطفئ الكل
+            أطفئ
           </button>
           <button class="quick-btn info" type="button" data-quick="status">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
