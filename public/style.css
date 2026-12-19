@@ -981,7 +981,8 @@ p {
   color: var(--muted);
 }
 
-.field input {
+.field input,
+.field select {
   width: 100%;
   padding: 12px 13px;
   border-radius: 13px;
@@ -993,9 +994,15 @@ p {
   transition: border-color 0.2s;
 }
 
-.field input:focus {
+.field input:focus,
+.field select:focus {
   border-color: rgba(79, 140, 255, 0.6);
   outline: none;
+}
+
+.field select option {
+  background: #0b1026;
+  color: #dbe4ff;
 }
 
 .form-error {

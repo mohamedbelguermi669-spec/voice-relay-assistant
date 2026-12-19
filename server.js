@@ -194,39 +194,52 @@ function sanitizePrefTexts(raw) {
     .slice(0, 50);
 }
 
-function relayLabel(labels, relay) {
+function relayLabel(labels, relay, lang) {
   const item = labels.find((l) => l.id === relay);
-  if (!item) return `الريليه ${relay}`;
+  if (!item) return lang === 'en' ? `Relay ${relay}` : `الريليه ${relay}`;
   return item.name;
 }
 
-function stateReply(labels, board) {
+function stateReply(labels, board, lang) {
+  const en = lang === 'en';
   const relays = getRelays(board);
   const parts = relays.map((on, i) => {
     const item = labels.find((l) => l.id === i + 1);
-    const name = item ? item.name : `الريليه ${i + 1}`;
+    const name = item ? item.name : en ? `Relay ${i + 1}` : `الريليه ${i + 1}`;
+    if (en) return `${name} ${on ? 'on' : 'off'}`;
     return `${name} ${on ? 'قيد التشغيل' : 'متوقف'}`;
   });
-  return `الحالة الحالية: ${parts.join('، ')}.`;
+  return en ? `Current state: ${parts.join(', ')}.` : `الحالة الحالية: ${parts.join('، ')}.`;
 }
 
-function fallbackReply(actions, labels) {
+function fallbackReply(actions, labels, lang, board) {
+  const en = lang === 'en';
   const action = actions[0];
   if (!action || action.type === 'none') {
-    return 'لم أفهم الأمر. جرّب: شغّل الريليه الأول، أو أطفئ الكل.';
+    return en
+      ? 'I did not understand. Try: turn on relay one, or turn all off.'
+      : 'لم أفهم الأمر. جرّب: شغّل الريليه الأول، أو أطفئ الكل.';
   }
-  if (action.type === 'get') return stateReply(labels);
-  if (action.type === 'all') return action.state ? 'تم تشغيل جميع الريليهات.' : 'تم إطفاء جميع الريليهات.';
-  if (action.type === 'toggle') return `تم قلب حالة ${relayLabel(labels, action.relay)}.`;
+  if (action.type === 'get') return stateReply(labels, board, lang);
+  if (action.type === 'all') {
+    if (en) return action.state ? 'All relays are on.' : 'All relays are off.';
+    return action.state ? 'تم تشغيل جميع الريليهات.' : 'تم إطفاء جميع الريليهات.';
+  }
+  if (action.type === 'toggle') {
+    return en
+      ? `Toggled ${relayLabel(labels, action.relay, 'en')}.`
+      : `تم قلب حالة ${relayLabel(labels, action.relay)}.`;
+  }
   if (action.type === 'set') {
+    if (en) return `${action.state ? 'Turned on' : 'Turned off'} ${relayLabel(labels, action.relay, 'en')}.`;
     return action.state
       ? `تم تشغيل ${relayLabel(labels, action.relay)}.`
       : `تم إطفاء ${relayLabel(labels, action.relay)}.`;
   }
-  return 'تم.';
+  return en ? 'Done.' : 'تم.';
 }
 
-function buildSystemPrompt({ labels, prefs, board }) {
+function buildSystemPrompt({ labels, prefs, board, lang }) {
   const relayLines = labels
     .map((l) => `- الريليه ${l.id}: ${l.name}${l.room ? ` — الغرفة: ${l.room}` : ''}`)
     .join('\n');
@@ -239,7 +252,9 @@ function buildSystemPrompt({ labels, prefs, board }) {
 
   return [
     'أنت "المساعد الصوتي"، مساعد صوتي عربي ذكي. تتحكم في 4 ريليهات عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
-    'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
+    lang === 'en'
+      ? 'The user is using English. Understand English commands and always reply in English, very short (one or two sentences), suitable for speech.'
+      : 'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
     'أجب على السؤال فقط. لا تضف أسئلة متابعة (مثل "هل ترغب في التحكم بأي جهاز؟").',
     'نفّذ أوامر التحكم دائماً باستخدام الأدوات المتاحة، ولا تدّعِ تنفيذ أمر دون استدعاء الأداة المناسبة.',
     '',
@@ -310,29 +325,40 @@ function normalizeCall(call, labels, added, removed) {
   return null;
 }
 
-async function fetchWeather(city) {
+async function fetchWeather(city, lang) {
+  const en = lang === 'en';
   try {
-    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=ar&format=json`;
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1&language=${en ? 'en' : 'ar'}&format=json`;
     const geoRes = await fetch(geoUrl, { signal: AbortSignal.timeout(10000) });
     const geoData = await geoRes.json().catch(() => ({}));
     const place = geoData?.results?.[0];
-    if (!place) return `لم أجد مدينة باسم "${city}".`;
+    if (!place) return en ? `I could not find a city named "${city}".` : `لم أجد مدينة باسم "${city}".`;
     const wUrl = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,weather_code,wind_speed_10m&timezone=auto`;
     const wRes = await fetch(wUrl, { signal: AbortSignal.timeout(10000) });
     const wData = await wRes.json().catch(() => ({}));
     const c = wData?.current;
-    if (!c) return `تعذر جلب الطقس لـ ${place.name}.`;
-    const codeMap = {
+    if (!c) return en ? `Could not get the weather for ${place.name}.` : `تعذر جلب الطقس لـ ${place.name}.`;
+    const codeMapAr = {
       0: 'صافٍ', 1: 'صافٍ غالباً', 2: 'غائم جزئياً', 3: 'غائم',
       45: 'ضباب', 48: 'ضباب متجمد', 51: 'رذاذ خفيف', 53: 'رذاذ',
       55: 'رذاذ كثيف', 61: 'مطر خفيف', 63: 'مطر', 65: 'مطر غزير',
       71: 'ثلج خفيف', 73: 'ثلج', 75: 'ثلج غزير', 80: 'زخات مطر',
       95: 'عاصفة رعدية', 96: 'عاصفة مع برد', 99: 'عاصفة شديدة',
     };
-    const desc = codeMap[c.weather_code] || '—';
+    const codeMapEn = {
+      0: 'clear', 1: 'mostly clear', 2: 'partly cloudy', 3: 'cloudy',
+      45: 'fog', 48: 'freezing fog', 51: 'light drizzle', 53: 'drizzle',
+      55: 'dense drizzle', 61: 'light rain', 63: 'rain', 65: 'heavy rain',
+      71: 'light snow', 73: 'snow', 75: 'heavy snow', 80: 'rain showers',
+      95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'severe storm',
+    };
+    const desc = (en ? codeMapEn : codeMapAr)[c.weather_code] || '—';
+    if (en) {
+      return `Weather in ${place.name}: ${Math.round(c.temperature_2m)}°C, ${desc}, wind ${Math.round(c.wind_speed_10m)} km/h.`;
+    }
     return `الطقس في ${place.name}: ${Math.round(c.temperature_2m)}°C، ${desc}، رياح ${Math.round(c.wind_speed_10m)} كم/س.`;
   } catch (err) {
-    return 'تعذر جلب بيانات الطقس حالياً.';
+    return en ? 'Could not get weather data right now.' : 'تعذر جلب بيانات الطقس حالياً.';
   }
 }
 
@@ -398,13 +424,13 @@ async function callRouterPlus(body) {
   return data;
 }
 
-async function askRouterPlus({ text, history, labels, prefs, board }) {
+async function askRouterPlus({ text, history, labels, prefs, board, lang }) {
   const data = await callRouterPlus({
     model: ROUTERPLUS_MODEL,
     max_tokens: 512,
     temperature: 0.2,
     messages: buildChatMessages({
-      system: buildSystemPrompt({ labels, prefs, board }),
+      system: buildSystemPrompt({ labels, prefs, board, lang }),
       history,
       text,
     }),
@@ -431,11 +457,12 @@ async function askRouterPlus({ text, history, labels, prefs, board }) {
     calls,
     labels,
     board,
-    direct: () => askRouterPlusDirect({ text, history }),
+    lang,
+    direct: () => askRouterPlusDirect({ text, history, lang }),
   });
 }
 
-async function askRouterPlusDirect({ text, history }) {
+async function askRouterPlusDirect({ text, history, lang }) {
   try {
     const data = await callRouterPlus({
       model: ROUTERPLUS_MODEL,
@@ -443,7 +470,9 @@ async function askRouterPlusDirect({ text, history }) {
       temperature: 0.2,
       messages: buildChatMessages({
         system:
-          'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
+          lang === 'en'
+            ? 'You are a voice assistant. Answer the user question directly in English, in one or two short useful sentences. Do not just greet or ask how you can help. Do not add follow-up questions.'
+            : 'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
         history,
         text,
       }),
@@ -454,7 +483,8 @@ async function askRouterPlusDirect({ text, history }) {
   }
 }
 
-async function finalizeAiResult({ source, reply, calls, labels, board, direct }) {
+async function finalizeAiResult({ source, reply, calls, labels, board, lang, direct }) {
+  const en = lang === 'en';
   const actions = [];
   const added = [];
   const removed = [];
@@ -462,7 +492,7 @@ async function finalizeAiResult({ source, reply, calls, labels, board, direct })
   for (const call of calls) {
     if (call?.name === 'get_weather') {
       const city = String(call?.args?.city || '').trim();
-      if (city) weatherResults.push(await fetchWeather(city));
+      if (city) weatherResults.push(await fetchWeather(city, lang));
       continue;
     }
     const action = normalizeCall(call, labels, added, removed);
@@ -475,17 +505,18 @@ async function finalizeAiResult({ source, reply, calls, labels, board, direct })
     finalReply = weatherResults.join(' ');
   } else if (finalActions.some((a) => a.type === 'get')) {
     // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
-    finalReply = stateReply(labels, board);
+    finalReply = stateReply(labels, board, lang);
   } else if (!finalReply && added.length) {
-    finalReply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
+    const saved = added.map((item) => item.text).join(en ? '; ' : '؛ ');
+    finalReply = en ? `Okay, saved: ${saved}.` : `تمام، حفظت: ${saved}.`;
   } else if (!finalReply && removed.length) {
-    finalReply = 'تم حذف التفضيل من الذاكرة.';
+    finalReply = en ? 'Removed the preference from memory.' : 'تم حذف التفضيل من الذاكرة.';
   } else if (!finalActions.length && isGenericGreeting(finalReply)) {
     // النموذج رد بترحيب بدل الجواب → أعد السؤال بدون أدوات للحصول على إجابة مباشرة
     const directReply = direct ? await direct().catch(() => '') : '';
-    finalReply = directReply && !isGenericGreeting(directReply) ? directReply : finalReply || fallbackReply(finalActions, labels);
+    finalReply = directReply && !isGenericGreeting(directReply) ? directReply : finalReply || fallbackReply(finalActions, labels, lang, board);
   } else if (!finalReply) {
-    finalReply = fallbackReply(finalActions, labels);
+    finalReply = fallbackReply(finalActions, labels, lang, board);
   }
 
   const action = finalActions[0] || { type: 'none' };
@@ -499,9 +530,9 @@ async function finalizeAiResult({ source, reply, calls, labels, board, direct })
   };
 }
 
-async function askGemini({ text, history, labels, prefs, board }) {
+async function askGemini({ text, history, labels, prefs, board, lang }) {
   const body = {
-    systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs, board }) }] },
+    systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs, board, lang }) }] },
     contents: buildContents(history, text),
     tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
     toolConfig: { functionCallingConfig: { mode: 'AUTO' } },
@@ -540,7 +571,8 @@ async function askGemini({ text, history, labels, prefs, board }) {
     calls,
     labels,
     board,
-    direct: () => askGeminiDirect({ text, history }),
+    lang,
+    direct: () => askGeminiDirect({ text, history, lang }),
   });
 }
 
@@ -567,12 +599,15 @@ function isGenericGreeting(reply) {
 }
 
 // إجابة مباشرة عن سؤال عام بدون أدوات (احتياطي إذا رد النموذج بترحيب)
-async function askGeminiDirect({ text, history }) {
+async function askGeminiDirect({ text, history, lang }) {
   const body = {
     systemInstruction: {
       parts: [
         {
-          text: 'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
+          text:
+            lang === 'en'
+              ? 'You are a voice assistant. Answer the user question directly in English, in one or two short useful sentences. Do not just greet or ask how you can help. Do not add follow-up questions.'
+              : 'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
         },
       ],
     },
@@ -615,18 +650,29 @@ function normalizeArabic(value) {
 }
 
 function detectRelay(norm) {
-  let match = norm.match(/(?:ريليه|ريلاي|relay|رقم)\s*([1-4])/);
+  let match = norm.match(/(?:ريليه|ريلاي|relay|رقم|number)\s*([1-4])/);
   if (match) return Number(match[1]);
+  const enWord = norm.match(/\b(one|two|three|four|first|second|third|fourth|1st|2nd|3rd|4th)\b/);
+  if (/(?:ريليه|ريلاي|relay|number)\b/.test(norm) && enWord) {
+    const map = { one: 1, two: 2, three: 3, four: 4, first: 1, second: 2, third: 3, fourth: 4, '1st': 1, '2nd': 2, '3rd': 3, '4th': 4 };
+    const n = map[enWord[1]];
+    if (n) return n;
+  }
   if (/الاول|اول|واحد/.test(norm)) return 1;
   if (/الثاني|ثاني|اثنين|اثنان/.test(norm)) return 2;
   if (/الثالث|ثالث|ثلاثه|ثلاث/.test(norm)) return 3;
   if (/الرابع|رابع|اربعه|اربع/.test(norm)) return 4;
+  if (/\bfirst\b|\b1st\b/.test(norm)) return 1;
+  if (/\bsecond\b|\b2nd\b/.test(norm)) return 2;
+  if (/\bthird\b|\b3rd\b/.test(norm)) return 3;
+  if (/\bfourth\b|\b4th\b/.test(norm)) return 4;
   match = norm.match(/\b([1-4])\b/);
   if (match) return Number(match[1]);
   return 0;
 }
 
-function localFallback({ text, labels, board }) {
+function localFallback({ text, labels, board, lang }) {
+  const en = lang === 'en';
   const norm = normalizeArabic(text);
   const added = [];
   const removed = [];
@@ -639,60 +685,84 @@ function localFallback({ text, labels, board }) {
     removedPreferences: removed,
   });
 
-  // تفضيل: "الريليه الثاني اسمه سخان الحمام"
-  const prefMatch = norm.match(
-    /الريليه\s+(الاول|الثاني|الثالث|الرابع|[1-4])\s+(?:اسمه|اسمها|اسم|هو|هي|لـ|ل)\s+(.+)/,
-  );
+  // تفضيل: "الريليه الثاني اسمه سخان الحمام" / "relay 2 is the bathroom heater"
+  const prefMatch =
+    norm.match(/الريليه\s+(الاول|الثاني|الثالث|الرابع|[1-4])\s+(?:اسمه|اسمها|اسم|هو|هي|لـ|ل)\s+(.+)/) ||
+    norm.match(/\brelay\s+([1-4]|one|two|three|four)\s+(?:is\s+)?(?:named|called|is)\s+(.+)/);
   if (prefMatch) {
     const item = addPreference(text.trim());
     if (item) added.push(item);
-    return result(null, item ? `تمام، حفظت: ${item.text}.` : 'لم أتمكن من حفظ التفضيل.');
+    if (!item) return result(null, en ? 'I could not save the preference.' : 'لم أتمكن من حفظ التفضيل.');
+    return result(null, en ? `Okay, saved: ${item.text}.` : `تمام، حفظت: ${item.text}.`);
   }
 
-  // حذف تفضيل: "انسَ أن الريليه الثاني اسمه سخان الحمام"
-  if (/انس|انسي|احذف|امسح|شيل/.test(norm) && /تفضيل|ذاكره|اسمه|اسمها/.test(norm)) {
+  // حذف تفضيل: "انسَ أن الريليه الثاني اسمه سخان الحمام" / "forget that relay 2 is ..."
+  if (
+    (/انس|انسي|احذف|امسح|شيل/.test(norm) && /تفضيل|ذاكره|اسمه|اسمها/.test(norm)) ||
+    (/\b(forget|delete|remove)\b/.test(norm) && /\b(preference|memory|remember)\b/.test(norm))
+  ) {
     const withoutVerb = text.replace(/انس[َيى]?|احذف|امسح|شيل/g, '').trim();
     if (removePreferenceByText(withoutVerb) || removePreferenceByText(text)) {
       removed.push(withoutVerb || text.trim());
-      return result(null, 'تم حذف التفضيل من الذاكرة.');
+      return result(null, en ? 'Removed the preference from memory.' : 'تم حذف التفضيل من الذاكرة.');
     }
-    return result(null, 'لم أجد هذا التفضيل في الذاكرة.');
+    return result(null, en ? 'I did not find this preference in memory.' : 'لم أجد هذا التفضيل في الذاكرة.');
   }
 
   // استعلام عن الحالة
-  if (/الحاله|الوضع|شو شغال|ايش شغال|وين وصلنا/.test(norm)) {
-    return result({ type: 'get' }, stateReply(labels, board));
+  if (/الحاله|الوضع|شو شغال|ايش شغال|وين وصلنا|\bstatus\b|\bstate\b|what.*\bon\b/.test(norm)) {
+    return result({ type: 'get' }, stateReply(labels, board, lang));
   }
 
-  const wantsAll = /الكل|جميع|كلهم|كل الريليهات|كل الريلايات/.test(norm);
-  const wantsOff = /اطف|طفي|طف|اغلق|اقفل|قفل|سكر|اوقف/.test(norm);
-  const wantsOn = /شغل|افتح|فعل|شعل|ضو/.test(norm);
-  const wantsToggle = /اقلب|قلب|بدل|عكس|غير/.test(norm);
+  const wantsAll = /الكل|جميع|كلهم|كل الريليهات|كل الريلايات|\ball\b|everything|every relay/.test(norm);
+  const wantsOff = /اطف|طفي|طف|اغلق|اقفل|قفل|سكر|اوقف|\boff\b|\bshut\b|\bstop\b|turn off|switch off/.test(norm);
+  const wantsOn = /شغل|افتح|فعل|شعل|ضو|\bon\b|enable|\bstart\b|turn on|switch on/.test(norm);
+  const wantsToggle = /اقلب|قلب|بدل|عكس|غير|\btoggle\b|\bflip\b/.test(norm);
 
   if (wantsAll) {
-    if (wantsOff) return result({ type: 'all', state: false }, 'تم إطفاء جميع الريليهات.');
-    if (wantsOn) return result({ type: 'all', state: true }, 'تم تشغيل جميع الريليهات.');
-    return result(null, 'هل تريد تشغيل الكل أم إطفاء الكل؟');
+    if (wantsOff) return result({ type: 'all', state: false }, en ? 'All relays are off.' : 'تم إطفاء جميع الريليهات.');
+    if (wantsOn) return result({ type: 'all', state: true }, en ? 'All relays are on.' : 'تم تشغيل جميع الريليهات.');
+    return result(null, en ? 'Do you want to turn all on or all off?' : 'هل تريد تشغيل الكل أم إطفاء الكل؟');
   }
 
   const relay = detectRelay(norm);
   if (relay) {
-    // "الريليه الثاني اسمه سخان الحمام" بدون كلمة اسمه
-    if (wantsToggle) return result({ type: 'toggle', relay }, `تم قلب حالة ${relayLabel(labels, relay)}.`);
-    if (wantsOff) return result({ type: 'set', relay, state: false }, `تم إطفاء ${relayLabel(labels, relay)}.`);
-    if (wantsOn) return result({ type: 'set', relay, state: true }, `تم تشغيل ${relayLabel(labels, relay)}.`);
+    if (wantsToggle) {
+      return result({ type: 'toggle', relay }, en ? `Toggled ${relayLabel(labels, relay, 'en')}.` : `تم قلب حالة ${relayLabel(labels, relay)}.`);
+    }
+    if (wantsOff) {
+      return result({ type: 'set', relay, state: false }, en ? `Turned off ${relayLabel(labels, relay, 'en')}.` : `تم إطفاء ${relayLabel(labels, relay)}.`);
+    }
+    if (wantsOn) {
+      return result({ type: 'set', relay, state: true }, en ? `Turned on ${relayLabel(labels, relay, 'en')}.` : `تم تشغيل ${relayLabel(labels, relay)}.`);
+    }
   }
 
   // أسئلة عامة بسيطة (وقت/تاريخ) — لبقية الأسئلة استخدم Gemini
-  if (/الوقت|الساعه|الساعة|كم الوقت/.test(norm)) {
+  if (/الوقت|الساعه|الساعة|كم الوقت|\btime\b/.test(norm)) {
     const now = new Date();
-    return result(null, `الوقت الآن ${now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })}.`);
+    return result(
+      null,
+      en
+        ? `The time is ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.`
+        : `الوقت الآن ${now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })}.`,
+    );
   }
-  if (/التاريخ|اي يوم|أي يوم|كم تاريخ/.test(norm)) {
+  if (/التاريخ|اي يوم|أي يوم|كم تاريخ|\bdate\b|what day|today/.test(norm)) {
     const now = new Date();
-    return result(null, `اليوم ${now.toLocaleDateString('ar-SA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`);
+    return result(
+      null,
+      en
+        ? `Today is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`
+        : `اليوم ${now.toLocaleDateString('ar-SA', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.`,
+    );
   }
-  return result(null, 'أنا مساعد منزلي. اسألني عن الريليهات، أو عن معلومة عامة (مع Gemini).');
+  return result(
+    null,
+    en
+      ? 'I am a home assistant. Ask me about the relays, or about general information.'
+      : 'أنا مساعد منزلي. اسألني عن الريليهات، أو عن معلومة عامة (مع Gemini).',
+  );
 }
 
 // ============================================================
@@ -769,6 +839,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   const history = sanitizeHistory(req.body?.history);
   const labels = sanitizeLabels(req.body?.labels);
   const board = sanitizeDevice(req.body?.board);
+  const lang = req.body?.lang === 'en' ? 'en' : 'ar';
 
   // دمج تفضيلات الهاتف مع تفضيلات السيرفر حتى لا يضيع شيء
   const clientPrefs = sanitizePrefTexts(req.body?.preferences);
@@ -786,17 +857,17 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   if (weatherMatch && /طقس|جو|حرارة/.test(text)) {
     const city = weatherMatch[1].trim().replace(/[؟?!.]/g, '').trim();
     if (city) {
-      const reply = await fetchWeather(city);
+      const reply = await fetchWeather(city, lang);
       return res.json({ ok: true, source: 'weather', action: { type: 'none' }, actions: [], reply, addedPreferences: [], removedPreferences: [] });
     }
   }
 
   try {
     const result = ROUTERPLUS_API_KEY
-      ? await askRouterPlus({ text, history, labels, prefs, board })
+      ? await askRouterPlus({ text, history, labels, prefs, board, lang })
       : GEMINI_API_KEY
-        ? await askGemini({ text, history, labels, prefs, board })
-        : localFallback({ text, labels, board });
+        ? await askGemini({ text, history, labels, prefs, board, lang })
+        : localFallback({ text, labels, board, lang });
     return res.json({ ok: true, ...result });
   } catch (err) {
     if (err?.errorType === 'insufficient_quota') {
@@ -825,10 +896,11 @@ function cacheTts(key, buf) {
   ttsCache.set(key, buf);
 }
 
-async function synthesizeEdgeTTS(text, pitch, rate) {
+async function synthesizeEdgeTTS(text, pitch, rate, lang = 'ar') {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
   const tts = new MsEdgeTTS();
-  await tts.setMetadata('ar-SA-HamedNeural', OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+  const voice = lang === 'en' ? 'en-US-GuyNeural' : 'ar-SA-HamedNeural';
+  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
   const pitchStr = `${(pitch - 1) * 12 >= 0 ? '+' : ''}${((pitch - 1) * 12).toFixed(1)}st`;
   const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
   const chunks = [];
@@ -889,8 +961,9 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
   const pitch = Number.parseFloat(req.query.pitch) || 1;
   const rate = Number.parseFloat(req.query.rate) || 1;
+  const lang = req.query.lang === 'en' ? 'en' : 'ar';
 
-  const cacheKey = `${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
+  const cacheKey = `${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     res.setHeader('Content-Type', 'audio/mpeg');
@@ -904,7 +977,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     try {
       const body = {
         input: { text },
-        voice: { languageCode: 'ar-XA' },
+        voice: { languageCode: lang === 'en' ? 'en-US' : 'ar-XA' },
         audioConfig: {
           audioEncoding: 'MP3',
           speakingRate: Math.min(4, Math.max(0.25, rate)),
@@ -936,7 +1009,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
 
   // Fallback 1: Microsoft Edge TTS (مجاني، يدعم النبرة/العواطف)
   try {
-    const buf = await synthesizeEdgeTTS(text, pitch, rate);
+    const buf = await synthesizeEdgeTTS(text, pitch, rate, lang);
     cacheTts(cacheKey, buf);
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
@@ -948,7 +1021,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   }
 
   // Fallback 2: Google Translate TTS
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ar&client=tw-ob&q=${encodeURIComponent(text)}`;
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${lang}&client=tw-ob&q=${encodeURIComponent(text)}`;
   try {
     const r = await fetch(url, {
       headers: {

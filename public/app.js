@@ -4,10 +4,10 @@
 // إعدادات الريليهات: عدّل الأسماء والغرف من هنا فقط
 // ============================================================
 const RELAYS = [
-  { id: 1, name: 'إضاءة الصالة', room: 'الصالة', icon: 'bulb' },
-  { id: 2, name: 'إضاءة المطبخ', room: 'المطبخ', icon: 'bulb' },
-  { id: 3, name: 'سخان الحمام', room: 'الحمام', icon: 'heater' },
-  { id: 4, name: 'مروحة الغرفة', room: 'غرفة النوم', icon: 'fan' },
+  { id: 1, name: 'إضاءة الصالة', nameEn: 'Living room light', room: 'الصالة', roomEn: 'Living room', icon: 'bulb' },
+  { id: 2, name: 'إضاءة المطبخ', nameEn: 'Kitchen light', room: 'المطبخ', roomEn: 'Kitchen', icon: 'bulb' },
+  { id: 3, name: 'سخان الحمام', nameEn: 'Bathroom heater', room: 'الحمام', roomEn: 'Bathroom', icon: 'heater' },
+  { id: 4, name: 'مروحة الغرفة', nameEn: 'Bedroom fan', room: 'غرفة النوم', roomEn: 'Bedroom', icon: 'fan' },
 ];
 
 const ICONS = {
@@ -23,10 +23,18 @@ const KEYS = {
   board: 'sami.board',
   history: 'sami.history',
   prefs: 'sami.prefs',
+  lang: 'sami.lang',
 };
 
 const HISTORY_LIMIT = 10;
 const PREFS_LIMIT = 100;
+
+// لغة المساعد: ar أو en
+let lang = localStorage.getItem(KEYS.lang) === 'en' ? 'en' : 'ar';
+const isEn = () => lang === 'en';
+const t = (ar, en) => (lang === 'en' ? en : ar);
+const relayName = (r) => (isEn() ? r.nameEn : r.name);
+const relayRoom = (r) => (isEn() ? r.roomEn : r.room);
 
 // ============================================================
 // عناصر الصفحة
@@ -54,6 +62,9 @@ const prefsList = $('prefsList');
 const clearPrefsBtn = $('clearPrefsBtn');
 const settingsModal = $('settingsModal');
 const settingsError = $('settingsError');
+const settingsDesc = $('settingsDesc');
+const wifiDesc = $('wifiDesc');
+const langSelect = $('langSelect');
 const serverInput = $('serverInput');
 const tokenInput = $('tokenInput');
 const saveTokenBtn = $('saveTokenBtn');
@@ -73,7 +84,11 @@ const isNative = Boolean(Cap && typeof Cap.isNativePlatform === 'function' && Ca
 const nativeSpeech = isNative && Cap.Plugins && Cap.Plugins.Speech ? Cap.Plugins.Speech : null;
 const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
 const supportsVoice = Boolean(nativeSpeech || SpeechRecognitionCtor);
-const BASE_HINT = supportsVoice ? 'اضغط على الميكروفون وقل أمرك' : 'الصوت غير مدعوم هنا — استخدم الأزرار';
+function baseHint() {
+  return supportsVoice
+    ? t('اضغط على الميكروفون وقل أمرك', 'Tap the microphone and say your command')
+    : t('الصوت غير مدعوم هنا — استخدم الأزرار', 'Voice is not supported here — use the buttons');
+}
 
 // ============================================================
 // الحالة العامة
@@ -217,7 +232,7 @@ async function api(url, options = {}) {
     // ليست JSON
   }
   if (!response.ok) {
-    const error = new Error(data?.error || `خطأ ${response.status}`);
+    const error = new Error(data?.error || t(`خطأ ${response.status}`, `Error ${response.status}`));
     error.status = response.status;
     throw error;
   }
@@ -230,7 +245,12 @@ async function api(url, options = {}) {
 function setConnStatus(status) {
   state.wsStatus = status;
   connPill.dataset.status = status;
-  connText.textContent = status === 'connected' ? 'متصل' : status === 'connecting' ? 'جارٍ الاتصال' : 'غير متصل';
+  connText.textContent =
+    status === 'connected'
+      ? t('متصل', 'Connected')
+      : status === 'connecting'
+        ? t('جارٍ الاتصال', 'Connecting')
+        : t('غير متصل', 'Offline');
 }
 
 function wsUrl() {
@@ -352,7 +372,7 @@ async function checkAuthOnce() {
   } catch (err) {
     if (err.status === 401) {
       tokenDialogShown = true;
-      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
     }
   }
 }
@@ -411,7 +431,7 @@ function buildRelayCards() {
     card.className = 'relay-card glass';
     card.dataset.relay = String(relay.id);
     card.setAttribute('aria-pressed', 'false');
-    card.setAttribute('aria-label', `${relay.name} — ${relay.room}`);
+    card.setAttribute('aria-label', `${relayName(relay)} — ${relayRoom(relay)}`);
 
     const top = document.createElement('span');
     top.className = 'relay-top';
@@ -424,10 +444,10 @@ function buildRelayCards() {
 
     const name = document.createElement('span');
     name.className = 'relay-name';
-    name.textContent = relay.name;
+    name.textContent = relayName(relay);
     const room = document.createElement('span');
     room.className = 'relay-room';
-    room.textContent = relay.room;
+    room.textContent = relayRoom(relay);
 
     const bottom = document.createElement('span');
     bottom.className = 'relay-bottom';
@@ -456,10 +476,10 @@ function updateRelayCards() {
     const sw = card.querySelector('.switch');
     if (sw) sw.classList.toggle('on', on);
     const status = card.querySelector('.relay-state');
-    if (status) status.textContent = on ? 'قيد التشغيل' : 'متوقف';
+    if (status) status.textContent = on ? t('قيد التشغيل', 'On') : t('متوقف', 'Off');
   });
   const onCount = state.relays.filter(Boolean).length;
-  relaySummary.textContent = `${onCount} من ${RELAYS.length} قيد التشغيل`;
+  relaySummary.textContent = t(`${onCount} من ${RELAYS.length} قيد التشغيل`, `${onCount} of ${RELAYS.length} on`);
 }
 
 function renderBoardSelect() {
@@ -470,26 +490,31 @@ function renderBoardSelect() {
     const opt = document.createElement('option');
     opt.value = id;
     const online = state.onlineDevices.includes(id);
-    opt.textContent = `${id} — ${online ? 'متصل' : 'غير متصل'}`;
+    opt.textContent = `${id} — ${online ? t('متصل', 'connected') : t('غير متصل', 'offline')}`;
     boardSelect.appendChild(opt);
   }
   boardSelect.value = state.board;
 }
 
+let lastEspUpdate = null;
 function updateEspUI(updatedAt) {
   espDot.classList.toggle('online', state.esp32Online);
   espDot.classList.toggle('offline', !state.esp32Online);
-  espText.textContent = state.esp32Online ? 'متصل' : 'غير متصل';
-  if (updatedAt) {
-    const date = new Date(updatedAt);
+  espText.textContent = state.esp32Online ? t('متصل', 'Connected') : t('غير متصل', 'Offline');
+  if (updatedAt) lastEspUpdate = updatedAt;
+  if (lastEspUpdate) {
+    const date = new Date(lastEspUpdate);
     if (!Number.isNaN(date.getTime())) {
-      updatedText.textContent = `آخر تحديث ${date.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' })}`;
+      const time = date.toLocaleTimeString(isEn() ? 'en-US' : 'ar-SA', { hour: '2-digit', minute: '2-digit' });
+      updatedText.textContent = t(`آخر تحديث ${time}`, `Updated ${time}`);
     }
   }
 }
 
 function stateSummary() {
-  return RELAYS.map((r) => `${r.name} ${state.relays[r.id - 1] ? 'قيد التشغيل' : 'متوقف'}`).join('، ');
+  return RELAYS.map(
+    (r) => `${relayName(r)} ${state.relays[r.id - 1] ? t('قيد التشغيل', 'on') : t('متوقف', 'off')}`,
+  ).join(t('، ', ', '));
 }
 
 // ============================================================
@@ -521,10 +546,14 @@ function toast(message) {
 // ============================================================
 // كشف عاطفة بسيطة من النص لضبط نبرة الصوت
 function detectEmotion(text) {
-  const t = String(text || '');
-  if (/خط[أا]|تعذّر|تعذر|فشل|خطأ|غير متصل|لم أفهم|لم أسمع/.test(t)) return { pitch: 0.85, rate: 0.9 };
-  if (/تم |نجح|شكرا|مرحبا|أهلا|جاهز/.test(t)) return { pitch: 1.15, rate: 1.05 };
-  if (/\؟/.test(t)) return { pitch: 1.05, rate: 1.0 };
+  const s = String(text || '');
+  if (/خط[أا]|تعذّر|تعذر|فشل|خطأ|غير متصل|لم أفهم|لم أسمع|\b(error|failed|cannot|offline|did not understand)\b/i.test(s)) {
+    return { pitch: 0.85, rate: 0.9 };
+  }
+  if (/تم |نجح|شكرا|مرحبا|أهلا|جاهز|\b(done|turned on|turned off|thanks|hello|ready)\b/i.test(s)) {
+    return { pitch: 1.15, rate: 1.05 };
+  }
+  if (/؟|\?/.test(s)) return { pitch: 1.05, rate: 1.0 };
   return { pitch: 1.0, rate: 1.0 };
 }
 
@@ -578,7 +607,7 @@ async function speakFromServer(text, emo, seq) {
   try {
     const token = getToken();
     const url = apiUrl(
-      `/api/tts?text=${encodeURIComponent(text)}&pitch=${encodeURIComponent(emo.pitch)}&rate=${encodeURIComponent(emo.rate)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
+      `/api/tts?text=${encodeURIComponent(text)}&pitch=${encodeURIComponent(emo.pitch)}&rate=${encodeURIComponent(emo.rate)}&lang=${lang}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
     );
     res = await fetch(url);
   } catch {
@@ -602,9 +631,10 @@ async function speakFromServer(text, emo, seq) {
 
 // 2) نطق محلي احتياطي (أندرويد أو المتصفح) عند تعذر صوت السيرفر
 function speakLocal(text, emo) {
+  const speechLang = isEn() ? 'en-US' : 'ar-SA';
   if (nativeSpeech) {
     try {
-      const result = nativeSpeech.speak({ text, language: 'ar-SA', pitch: emo.pitch, rate: emo.rate });
+      const result = nativeSpeech.speak({ text, language: speechLang, pitch: emo.pitch, rate: emo.rate });
       if (result && typeof result.catch === 'function') result.catch(() => {});
       return;
     } catch {
@@ -616,13 +646,14 @@ function speakLocal(text, emo) {
     const synth = window.speechSynthesis;
     synth.resume();
     const voices = synth.getVoices() || [];
-    const arabicVoice =
-      voices.find((v) => /^ar([-_]|$)/i.test(v.lang || '')) || voices.find((v) => /arab/i.test(v.name || ''));
-    if (!arabicVoice) return;
+    const voice = isEn()
+      ? voices.find((v) => /^en[-_]US/i.test(v.lang || '')) || voices.find((v) => /^en([-_]|$)/i.test(v.lang || ''))
+      : voices.find((v) => /^ar([-_]|$)/i.test(v.lang || '')) || voices.find((v) => /arab/i.test(v.name || ''));
+    if (!voice) return;
     synth.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = arabicVoice.lang || 'ar-SA';
-    utterance.voice = arabicVoice;
+    utterance.lang = voice.lang || speechLang;
+    utterance.voice = voice;
     utterance.rate = emo.rate;
     utterance.pitch = emo.pitch;
     utterance.volume = 1;
@@ -642,7 +673,7 @@ function speak(text, emotion) {
     if (r.ok) return;
     if (r.reason !== 'superseded') {
       console.warn('[tts] server voice failed:', r.reason);
-      toast(`صوت السيرفر غير متاح (${r.reason}) — أستخدم الصوت المحلي`);
+      toast(t(`صوت السيرفر غير متاح (${r.reason}) — أستخدم الصوت المحلي`, `Server voice is unavailable (${r.reason}) — using local voice`));
     }
     speakLocal(text, emo);
   });
@@ -665,12 +696,12 @@ let recognitionFailed = false;
 
 function updateMicHint() {
   if (!supportsVoice) {
-    micHint.textContent = BASE_HINT;
+    micHint.textContent = baseHint();
     return;
   }
-  if (state.listening) micHint.textContent = 'أستمع إليك... اضغط مرة أخرى للإيقاف';
-  else if (state.processing) micHint.textContent = 'جارٍ فهم الأمر...';
-  else micHint.textContent = BASE_HINT;
+  if (state.listening) micHint.textContent = t('أستمع إليك... اضغط مرة أخرى للإيقاف', 'Listening... tap again to stop');
+  else if (state.processing) micHint.textContent = t('جارٍ فهم الأمر...', 'Understanding...');
+  else micHint.textContent = baseHint();
 }
 
 function setListeningUI(on) {
@@ -681,11 +712,13 @@ function setListeningUI(on) {
 }
 
 function showVoiceUnsupported() {
-  const message =
-    'التعرّف على الصوت غير مدعوم في هذا المتصفح. استخدم أزرار الريليهات والأوامر السريعة، أو افتح الصفحة في Chrome على أندرويد.';
+  const message = t(
+    'التعرّف على الصوت غير مدعوم في هذا المتصفح. استخدم أزرار الريليهات والأوامر السريعة، أو افتح الصفحة في Chrome على أندرويد.',
+    'Speech recognition is not supported in this browser. Use the relay buttons and quick commands, or open the page in Chrome on Android.',
+  );
   setBubble('—', message);
   aiState.textContent = '';
-  toast('التعرّف على الصوت غير مدعوم في هذا المتصفح');
+  toast(t('التعرّف على الصوت غير مدعوم في هذا المتصفح', 'Speech recognition is not supported in this browser'));
   speak(message);
 }
 
@@ -705,37 +738,41 @@ function stopListening() {
   }
 }
 
+function listeningLabel() {
+  return t('جارٍ الاستماع...', 'Listening...');
+}
+
 function startNativeListening() {
   recognitionFailed = false;
   setListeningUI(true);
-  aiState.textContent = 'أستمع...';
-  setBubble('جارٍ الاستماع...', '...');
+  aiState.textContent = t('أستمع...', 'Listening...');
+  setBubble(listeningLabel(), '...');
 
   Promise.resolve()
-    .then(() => nativeSpeech.listen({ language: 'ar-SA' }))
+    .then(() => nativeSpeech.listen({ language: isEn() ? 'en-US' : 'ar-SA' }))
     .then((result) => {
       setListeningUI(false);
       aiState.textContent = '';
       const text = String(result?.text || '').trim();
       const error = String(result?.error || '');
       if (error === 'aborted') {
-        if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+        if (userEl.textContent === listeningLabel()) userEl.textContent = '';
         return;
       }
       if (text) {
         handleUserCommand(text);
         return;
       }
-      const message = result?.message || 'لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.';
-      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      const message = result?.message || t('لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.', 'I did not hear a clear command. Tap the microphone and speak again.');
+      if (userEl.textContent === listeningLabel()) userEl.textContent = '';
       aiEl.textContent = message;
       toast(message);
     })
     .catch(() => {
       setListeningUI(false);
       aiState.textContent = '';
-      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
-      const message = 'تعذّر تشغيل الميكروفون. حاول مرة أخرى.';
+      if (userEl.textContent === listeningLabel()) userEl.textContent = '';
+      const message = t('تعذّر تشغيل الميكروفون. حاول مرة أخرى.', 'Could not start the microphone. Try again.');
       aiEl.textContent = message;
       toast(message);
     });
@@ -751,11 +788,11 @@ function startListening() {
   try {
     rec = new SpeechRecognitionCtor();
   } catch {
-    aiEl.textContent = 'تعذّر تشغيل الميكروفون في هذا المتصفح.';
+    aiEl.textContent = t('تعذّر تشغيل الميكروفون في هذا المتصفح.', 'Could not start the microphone in this browser.');
     return;
   }
   recognition = rec;
-  rec.lang = 'ar-SA';
+  rec.lang = isEn() ? 'en-US' : 'ar-SA';
   rec.interimResults = true;
   rec.continuous = false;
   rec.maxAlternatives = 1;
@@ -764,8 +801,8 @@ function startListening() {
 
   rec.onstart = () => {
     setListeningUI(true);
-    aiState.textContent = 'أستمع...';
-    setBubble('جارٍ الاستماع...', '...');
+    aiState.textContent = t('أستمع...', 'Listening...');
+    setBubble(listeningLabel(), '...');
   };
 
   rec.onresult = (event) => {
@@ -784,13 +821,13 @@ function startListening() {
     if (code === 'aborted') return;
     recognitionFailed = true;
     const messages = {
-      'not-allowed': 'لم يُسمح باستخدام الميكروفون. اسمح بالوصول من إعدادات المتصفح ثم أعد المحاولة.',
-      'service-not-allowed': 'خدمة التعرّف على الصوت غير مسموحة في هذا المتصفح.',
-      'no-speech': 'لم أسمع أي صوت. اضغط الميكروفون وحاول مرة أخرى.',
-      'audio-capture': 'لا يوجد ميكروفون متاح على هذا الجهاز.',
-      network: 'خدمة التعرّف على الصوت تحتاج اتصالاً بالإنترنت.',
+      'not-allowed': t('لم يُسمح باستخدام الميكروفون. اسمح بالوصول من إعدادات المتصفح ثم أعد المحاولة.', 'Microphone access is not allowed. Allow it from the browser settings and try again.'),
+      'service-not-allowed': t('خدمة التعرّف على الصوت غير مسموحة في هذا المتصفح.', 'Speech recognition service is not allowed in this browser.'),
+      'no-speech': t('لم أسمع أي صوت. اضغط الميكروفون وحاول مرة أخرى.', 'I did not hear any sound. Tap the microphone and try again.'),
+      'audio-capture': t('لا يوجد ميكروفون متاح على هذا الجهاز.', 'No microphone is available on this device.'),
+      network: t('خدمة التعرّف على الصوت تحتاج اتصالاً بالإنترنت.', 'Speech recognition needs an internet connection.'),
     };
-    const message = messages[code] || 'تعذّر التعرّف على الصوت. حاول مرة أخرى.';
+    const message = messages[code] || t('تعذّر التعرّف على الصوت. حاول مرة أخرى.', 'Speech recognition failed. Try again.');
     aiEl.textContent = message;
     aiState.textContent = '';
     toast(message);
@@ -801,15 +838,15 @@ function startListening() {
     setListeningUI(false);
     aiState.textContent = '';
     if (recognitionFailed) {
-      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
+      if (userEl.textContent === listeningLabel()) userEl.textContent = '';
       return;
     }
     const text = finalText.trim();
     if (text) {
       handleUserCommand(text);
     } else {
-      if (userEl.textContent === 'جارٍ الاستماع...') userEl.textContent = '';
-      aiEl.textContent = 'لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.';
+      if (userEl.textContent === listeningLabel()) userEl.textContent = '';
+      aiEl.textContent = t('لم أسمع أمراً واضحاً. اضغط الميكروفون وتحدّث مرة أخرى.', 'I did not hear a clear command. Tap the microphone and speak again.');
     }
   };
 
@@ -817,7 +854,7 @@ function startListening() {
     rec.start();
   } catch {
     recognition = null;
-    aiEl.textContent = 'تعذّر بدء الاستماع. حاول مرة أخرى.';
+    aiEl.textContent = t('تعذّر بدء الاستماع. حاول مرة أخرى.', 'Could not start listening. Try again.');
   }
 }
 
@@ -832,7 +869,7 @@ micBtn.addEventListener('click', () => {
     return;
   }
   if (state.processing) {
-    toast('انتظر لحظة...');
+    toast(t('انتظر لحظة...', 'Please wait...'));
     return;
   }
   startListening();
@@ -859,13 +896,13 @@ async function handleUserCommand(text) {
 
   state.processing = true;
   updateMicHint();
-  aiState.textContent = 'يفكّر...';
+  aiState.textContent = t('يفكّر...', 'Thinking...');
   setBubble(clean, '...');
 
   const priorHistory = history.slice(-HISTORY_LIMIT);
   pushHistory('user', clean);
 
-  let reply = 'حدث خطأ غير متوقع.';
+  let reply = t('حدث خطأ غير متوقع.', 'An unexpected error occurred.');
   let ok = false;
 
   try {
@@ -875,12 +912,13 @@ async function handleUserCommand(text) {
         text: clean,
         history: priorHistory,
         board: state.board,
-        labels: RELAYS.map(({ id, name, room }) => ({ id, name, room })),
+        lang,
+        labels: RELAYS.map((r) => ({ id: r.id, name: relayName(r), room: relayRoom(r) })),
         preferences: prefs.map((p) => p.text),
       }),
     });
 
-    reply = String(data?.reply || '').trim() || 'تم.';
+    reply = String(data?.reply || '').trim() || t('تم.', 'Done.');
     if (Array.isArray(data?.addedPreferences) && data.addedPreferences.length) {
       mergePrefs(data.addedPreferences);
     }
@@ -896,7 +934,10 @@ async function handleUserCommand(text) {
       if (!action || !action.type || action.type === 'none') continue;
       const scoped = { ...action, board: state.board };
       if (!executeAction(scoped)) {
-        reply = 'الأمر جاهز لكن الاتصال بالسيرفر انقطع. سأرسله تلقائياً عند عودة الاتصال.';
+        reply = t(
+          'الأمر جاهز لكن الاتصال بالسيرفر انقطع. سأرسله تلقائياً عند عودة الاتصال.',
+          'The command is ready, but the server connection dropped. I will send it when the connection returns.',
+        );
         pendingAction = scoped;
         break;
       }
@@ -904,11 +945,14 @@ async function handleUserCommand(text) {
     ok = true;
   } catch (err) {
     if (err.status === 401) {
-      reply = 'رمز الدخول غير صحيح. افتح الإعدادات وأدخل رمز TOKEN.';
+      reply = t('رمز الدخول غير صحيح. افتح الإعدادات وأدخل رمز TOKEN.', 'The access token is wrong. Open settings and enter the TOKEN.');
       tokenDialogShown = true;
-      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
     } else {
-      reply = 'تعذّر الوصول إلى المساعد. تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.';
+      reply = t(
+        'تعذّر الوصول إلى المساعد. تحقق من اتصالك بالإنترنت ثم حاول مرة أخرى.',
+        'Could not reach the assistant. Check your internet connection and try again.',
+      );
     }
   }
 
@@ -935,7 +979,7 @@ relayGrid.addEventListener('click', (event) => {
   const id = Number(card.dataset.relay);
   if (!id || state.relays[id - 1] === undefined) return;
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    toast('غير متصل بالسيرفر، انتظر إعادة الاتصال');
+    toast(t('غير متصل بالسيرفر، انتظر إعادة الاتصال', 'Not connected to the server. Wait for reconnection'));
     return;
   }
   // تحديث متفائل ثم تأكيد من السيرفر
@@ -944,7 +988,7 @@ relayGrid.addEventListener('click', (event) => {
   if (!safeSend({ type: 'toggle', relay: id, board: state.board })) {
     state.relays[id - 1] = !state.relays[id - 1];
     updateRelayCards();
-    toast('تعذّر إرسال الأمر. حاول مرة أخرى');
+    toast(t('تعذّر إرسال الأمر. حاول مرة أخرى', 'Could not send the command. Try again'));
   }
 });
 
@@ -955,7 +999,7 @@ document.querySelectorAll('[data-quick]').forEach((button) => {
 function quickCommand(kind) {
   unlockSpeech();
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    toast('غير متصل بالسيرفر، انتظر إعادة الاتصال');
+    toast(t('غير متصل بالسيرفر، انتظر إعادة الاتصال', 'Not connected to the server. Wait for reconnection'));
     return;
   }
   let userText = '';
@@ -963,23 +1007,23 @@ function quickCommand(kind) {
   let action = null;
 
   if (kind === 'all-on') {
-    userText = 'شغّل الكل';
-    reply = 'تم تشغيل جميع الريليهات.';
+    userText = t('شغّل الكل', 'Turn all on');
+    reply = t('تم تشغيل جميع الريليهات.', 'All relays are on.');
     action = { type: 'all', state: true, board: state.board };
   } else if (kind === 'all-off') {
-    userText = 'أطفئ الكل';
-    reply = 'تم إطفاء جميع الريليهات.';
+    userText = t('أطفئ الكل', 'Turn all off');
+    reply = t('تم إطفاء جميع الريليهات.', 'All relays are off.');
     action = { type: 'all', state: false, board: state.board };
   } else if (kind === 'status') {
-    userText = 'ما الحالة؟';
-    reply = `الحالة الحالية: ${stateSummary()}.`;
+    userText = t('ما الحالة؟', 'What is the status?');
+    reply = t(`الحالة الحالية: ${stateSummary()}.`, `Current state: ${stateSummary()}.`);
     action = { type: 'get', board: state.board };
   } else {
     return;
   }
 
   if (!safeSend(action)) {
-    toast('تعذّر إرسال الأمر. حاول مرة أخرى');
+    toast(t('تعذّر إرسال الأمر. حاول مرة أخرى', 'Could not send the command. Try again'));
     return;
   }
 
@@ -1019,9 +1063,12 @@ if (boardSelect) {
 clearChatBtn.addEventListener('click', () => {
   history = [];
   saveHistory();
-  setBubble('قل: شغّل إضاءة المطبخ', 'تم مسح المحادثة. أنا جاهز لأمر جديد.');
+  setBubble(
+    t('قل: شغّل إضاءة المطبخ', 'Say: turn on the kitchen light'),
+    t('تم مسح المحادثة. أنا جاهز لأمر جديد.', 'Chat cleared. I am ready for a new command.'),
+  );
   aiState.textContent = '';
-  toast('تم مسح المحادثة');
+  toast(t('تم مسح المحادثة', 'Chat cleared'));
 });
 
 // ============================================================
@@ -1032,7 +1079,10 @@ function renderPrefs() {
   if (!prefs.length) {
     const empty = document.createElement('li');
     empty.className = 'prefs-empty';
-    empty.textContent = 'لا توجد تفضيلات محفوظة بعد. قل مثلاً: الريليه الثاني اسمه سخان الحمام.';
+    empty.textContent = t(
+      'لا توجد تفضيلات محفوظة بعد. قل مثلاً: الريليه الثاني اسمه سخان الحمام.',
+      'No saved preferences yet. Say for example: relay 2 is the bathroom heater.',
+    );
     prefsList.appendChild(empty);
     clearPrefsBtn.hidden = true;
     return;
@@ -1049,8 +1099,8 @@ function renderPrefs() {
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'pref-del';
-    del.textContent = 'حذف';
-    del.setAttribute('aria-label', `حذف التفضيل: ${item.text}`);
+    del.textContent = t('حذف', 'Delete');
+    del.setAttribute('aria-label', t(`حذف التفضيل: ${item.text}`, `Delete preference: ${item.text}`));
     del.addEventListener('click', () => deletePref(item));
 
     li.append(text, del);
@@ -1065,7 +1115,7 @@ async function deletePref(item) {
     } catch (err) {
       if (err.status === 401) {
         tokenDialogShown = true;
-        openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+        openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
         return;
       }
       // السيرفر غير متاح: نحذف محلياً وسيُزامن لاحقاً
@@ -1074,7 +1124,7 @@ async function deletePref(item) {
   prefs = prefs.filter((p) => p.text !== item.text);
   savePrefs();
   renderPrefs();
-  toast('تم حذف التفضيل');
+  toast(t('تم حذف التفضيل', 'Preference deleted'));
 }
 
 clearPrefsBtn.addEventListener('click', async () => {
@@ -1083,14 +1133,14 @@ clearPrefsBtn.addEventListener('click', async () => {
   } catch (err) {
     if (err.status === 401) {
       tokenDialogShown = true;
-      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
       return;
     }
   }
   prefs = [];
   savePrefs();
   renderPrefs();
-  toast('تم حذف كل التفضيلات');
+  toast(t('تم حذف كل التفضيلات', 'All preferences deleted'));
 });
 
 async function syncPreferences() {
@@ -1114,7 +1164,7 @@ async function syncPreferences() {
   } catch (err) {
     if (err.status === 401 && !tokenDialogShown) {
       tokenDialogShown = true;
-      openSettings('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.');
+      openSettings(t('رمز الدخول غير صحيح أو مفقود. أدخل رمز TOKEN للمتابعة.', 'The access token is wrong or missing. Enter the TOKEN to continue.'));
     }
   }
 }
@@ -1162,7 +1212,7 @@ document.addEventListener('keydown', (event) => {
 saveTokenBtn.addEventListener('click', () => {
   const rawServer = serverInput.value.trim().replace(/\/+$/, '');
   if (rawServer && !/^https?:\/\/[^\s/]+/i.test(rawServer)) {
-    settingsError.textContent = 'عنوان السيرفر يجب أن يبدأ بـ http:// أو https://';
+    settingsError.textContent = t('عنوان السيرفر يجب أن يبدأ بـ http:// أو https://', 'The server address must start with http:// or https://');
     settingsError.hidden = false;
     return;
   }
@@ -1176,7 +1226,7 @@ saveTokenBtn.addEventListener('click', () => {
   settingsError.hidden = true;
   tokenDialogShown = false;
   closeModal(settingsModal);
-  toast('تم حفظ الإعدادات، جارٍ إعادة الاتصال');
+  toast(t('تم حفظ الإعدادات، جارٍ إعادة الاتصال', 'Settings saved, reconnecting'));
   reconnectNow();
   syncPreferences();
 });
@@ -1196,7 +1246,7 @@ function showWifiStatus(message, ok) {
 
 function handleWifiResult(msg) {
   if (msg.board && msg.board !== state.board) return;
-  const message = msg.message || (msg.ok ? 'تم الإرسال' : 'تعذّر تغيير الشبكة');
+  const message = msg.message || (msg.ok ? t('تم الإرسال', 'Sent') : t('تعذّر تغيير الشبكة', 'Could not change the network'));
   showWifiStatus(message, Boolean(msg.ok));
   toast(message);
 }
@@ -1205,7 +1255,8 @@ function openWifiModal() {
   wifiSsidInput.value = '';
   wifiPassInput.value = '';
   showWifiStatus('', true);
-  wifiBoardName.textContent = state.board;
+  const boardEl = document.getElementById('wifiBoardName');
+  if (boardEl) boardEl.textContent = state.board;
   openModal(wifiModal);
 }
 
@@ -1215,21 +1266,27 @@ wifiSendBtn.addEventListener('click', () => {
   const ssid = wifiSsidInput.value.trim();
   const password = wifiPassInput.value;
   if (!ssid) {
-    showWifiStatus('أدخل اسم الشبكة الجديدة', false);
+    showWifiStatus(t('أدخل اسم الشبكة الجديدة', 'Enter the new network name'), false);
     wifiSsidInput.focus();
     return;
   }
   if (password.length > 0 && password.length < 8) {
-    showWifiStatus('كلمة مرور الواي فاي يجب أن تكون 8 أحرف على الأقل، أو اتركها فارغة لشبكة مفتوحة', false);
+    showWifiStatus(
+      t(
+        'كلمة مرور الواي فاي يجب أن تكون 8 أحرف على الأقل، أو اتركها فارغة لشبكة مفتوحة',
+        'The Wi-Fi password must be at least 8 characters, or leave it empty for an open network',
+      ),
+      false,
+    );
     return;
   }
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    showWifiStatus('غير متصل بالسيرفر. انتظر عودة الاتصال ثم أعد المحاولة.', false);
+    showWifiStatus(t('غير متصل بالسيرفر. انتظر عودة الاتصال ثم أعد المحاولة.', 'Not connected to the server. Wait for reconnection and try again.'), false);
     return;
   }
-  showWifiStatus('جارٍ إرسال البيانات إلى اللوحة...', true);
+  showWifiStatus(t('جارٍ إرسال البيانات إلى اللوحة...', 'Sending data to the board...'), true);
   if (!safeSend({ type: 'wifi', board: state.board, ssid, password })) {
-    showWifiStatus('تعذّر إرسال الأمر. حاول مرة أخرى.', false);
+    showWifiStatus(t('تعذّر إرسال الأمر. حاول مرة أخرى.', 'Could not send the command. Try again.'), false);
     return;
   }
   wifiPassInput.value = '';
@@ -1238,6 +1295,116 @@ wifiSendBtn.addEventListener('click', () => {
 wifiPassInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') wifiSendBtn.click();
 });
+
+// ============================================================
+// لغة الواجهة: عربي / إنجليزي
+// ============================================================
+const UI_EN = {
+  'المساعد الصوتي': 'Voice Assistant',
+  'تحكّم منزلي ذكي': 'Smart home control',
+  'تغيير شبكة الواي فاي': 'Change Wi-Fi network',
+  'الواي فاي': 'Wi-Fi',
+  'التفضيلات المحفوظة': 'Saved preferences',
+  'التفضيلات': 'Preferences',
+  'الإعدادات': 'Settings',
+  'اضغط للتحدث': 'Tap to speak',
+  'اضغط على الميكروفون وقل أمرك': 'Tap the microphone and say your command',
+  'أنت': 'You',
+  'قل: شغّل إضاءة المطبخ': 'Say: turn on the kitchen light',
+  'المساعد': 'Assistant',
+  'أنا جاهز. اضغط الميكروفون وتحدّث بالأمر.': 'I am ready. Tap the microphone and speak your command.',
+  'مسح المحادثة': 'Clear chat',
+  'الريليهات': 'Relays',
+  'أوامر سريعة': 'Quick commands',
+  'شغّل الكل': 'Turn all on',
+  'أطفئ الكل': 'Turn all off',
+  'ما الحالة؟': 'Status?',
+  'اختر لوحة ESP32': 'Select ESP32 board',
+  'غير متصل': 'Offline',
+  'أسماء وأغراض ذكرتها للمساعد. تُحفظ على الهاتف وعلى السيرفر وتُرسل مع كل طلب.'
+    : 'Names and uses you told the assistant. They are saved on the phone and the server and sent with each request.',
+  'حذف الكل': 'Delete all',
+  'إغلاق': 'Close',
+  'إلغاء': 'Cancel',
+  'اسم الشبكة': 'Network name',
+  'كلمة مرور الشبكة': 'Network password',
+  'اتركها فارغة إذا كانت الشبكة بلا كلمة مرور': 'Leave empty if the network has no password',
+  'تغيير الشبكة': 'Change network',
+  'لغة المساعد': 'Assistant language',
+  'عنوان السيرفر (لتطبيق أندرويد)': 'Server address (for Android app)',
+  'رمز الدخول (TOKEN)': 'Access token (TOKEN)',
+  'اتركه فارغاً إذا لم تضبط TOKEN': 'Leave empty if TOKEN is not set',
+  'حفظ وإعادة الاتصال': 'Save and reconnect',
+};
+const UI_AR = Object.fromEntries(Object.entries(UI_EN).map(([ar, en]) => [en, ar]));
+
+const DESC_AR = {
+  settings: settingsDesc ? settingsDesc.innerHTML : '',
+  wifi: wifiDesc ? wifiDesc.innerHTML : '',
+};
+
+function translateTextNode(node, toEnglish) {
+  const raw = node.nodeValue;
+  const trimmed = raw.trim();
+  if (!trimmed) return;
+  const map = toEnglish ? UI_EN : UI_AR;
+  const next = map[trimmed];
+  if (!next) return;
+  node.nodeValue = raw.replace(trimmed, next);
+}
+
+function translateAttributes(el, toEnglish) {
+  const map = toEnglish ? UI_EN : UI_AR;
+  for (const attr of ['title', 'aria-label', 'placeholder']) {
+    const val = el.getAttribute(attr);
+    if (!val) continue;
+    const next = map[val.trim()];
+    if (next) el.setAttribute(attr, next);
+  }
+}
+
+function applyLanguage() {
+  document.documentElement.lang = isEn() ? 'en' : 'ar';
+  document.documentElement.dir = isEn() ? 'ltr' : 'rtl';
+  document.title = t('المساعد الصوتي', 'Voice Assistant');
+  if (settingsDesc && DESC_AR.settings) {
+    settingsDesc.innerHTML = isEn()
+      ? 'In the browser leave the server address empty. In the Android app enter the Render link here. Enter the same <code>TOKEN</code> set on the server. Values are saved on this device only.'
+      : DESC_AR.settings;
+  }
+  if (wifiDesc && DESC_AR.wifi) {
+    wifiDesc.innerHTML = isEn()
+      ? `The new network is sent to board <strong id="wifiBoardName">${state.board}</strong> over an encrypted connection. It is saved on the board flash only and not stored on the server. Use a 2.4GHz network.`
+      : DESC_AR.wifi;
+  }
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest('script, style')) continue;
+    translateTextNode(node, isEn());
+  }
+  document
+    .querySelectorAll('[title], [aria-label], [placeholder]')
+    .forEach((el) => translateAttributes(el, isEn()));
+  if (langSelect) langSelect.value = lang;
+  buildRelayCards();
+  renderBoardSelect();
+  updateEspUI(lastEspUpdate);
+  setConnStatus(state.wsStatus);
+  updateMicHint();
+  renderPrefs();
+}
+
+if (langSelect) {
+  langSelect.addEventListener('change', () => {
+    lang = langSelect.value === 'en' ? 'en' : 'ar';
+    localStorage.setItem(KEYS.lang, lang);
+    applyLanguage();
+    toast(t('تم اختيار اللغة العربية', 'English selected'));
+  });
+}
 
 // ============================================================
 // بدء التشغيل
@@ -1292,8 +1459,9 @@ function boot() {
 
   if (!supportsVoice) {
     micBtn.classList.add('unsupported');
-    micHint.textContent = BASE_HINT;
+    micHint.textContent = baseHint();
   }
+  applyLanguage();
   updateEspUI(null);
   setConnStatus('connecting');
 
@@ -1302,7 +1470,7 @@ function boot() {
   // تطبيق أندرويد: يحتاج رابط السيرفر قبل الاتصال
   if (isNative && !getServerBase()) {
     setConnStatus('offline');
-    openSettings('أدخل عنوان السيرفر (رابط Render) ثم اضغط حفظ وإعادة الاتصال.');
+    openSettings(t('أدخل عنوان السيرفر (رابط Render) ثم اضغط حفظ وإعادة الاتصال.', 'Enter the server address (Render link) and tap Save and reconnect.'));
     registerServiceWorker();
     return;
   }
