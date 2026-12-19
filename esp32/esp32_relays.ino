@@ -5,12 +5,17 @@
  *  المكتبات المطلوبة (من Arduino Library Manager):
  *    - WebSockets        (links2004/arduinoWebSockets)
  *    - ArduinoJson       (bblanchon/ArduinoJson الإصدار 7.x)
+ *    - WiFiManager       (tzapu/WiFiManager الإصدار 2.0.x) — لإعداد الواي فاي من الهاتف
  *    - ESP32 board package (Espressif) من Boards Manager
  *
  *  كيف يعمل:
- *    - يتصل بالواي فاي ثم بسيرفر Render عبر WebSocket آمن (wss).
+ *    - يتصل بالواي فاي المحفوظة، وإن لم توجد أو فشل الاتصال يفتح شبكة إعداد
+ *      يتصل بها الهاتف ويختار منها شبكة المكان الجديد دون رفع الكود من جديد.
+ *    - ثم يتصل بسيرفر Render عبر WebSocket آمن (wss).
  *    - يستقبل أوامر JSON مثل: {"type":"set","relay":1,"state":true}
- *      والأنواع المدعومة: set / toggle / all / get / ping / pong
+ *      والأنواع المدعومة: set / toggle / all / get / ping / pong / wifi
+ *    - أمر wifi ({"type":"wifi","ssid":"...","password":"..."}) يأتي من الموقع
+ *      لتغيير شبكة الواي فاي عن بعد دون رفع الكود. تُحفظ الشبكة الجديدة في الفلاش.
  *    - يرد بحالة الريليهات: {"type":"state","relays":[true,false,false,false]}
  *    - يرسل ping كل 60 ثانية لإبقاء سيرفر Render المجاني مستيقظاً.
  *    - يحفظ آخر حالة في الفلاش الداخلي (NVS عبر Preferences.h)
@@ -25,15 +30,23 @@
  */
 
 #include <WiFi.h>
+#include <WiFiManager.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
 
 // ============================================================
-// 1) إعدادات الواي فاي — عدّل هنا
+// 1) إعدادات الواي فاي — عبر الهاتف (WiFiManager)
 // ============================================================
-#define WIFI_SSID "اسم_شبكة_الواي_فاي"
-#define WIFI_PASSWORD "كلمة_مرور_الواي_فاي"
+// لا تكتب اسم الشبكة وكلمة مرورها هنا.
+// أول تشغيل، أو إذا فشل الاتصال بالشبكة المحفوظة، يفتح ESP32 شبكة خاصة:
+//   1) اتصل من الهاتف بالشبكة: WIFI_AP_NAME
+//   2) بكلمة المرور: WIFI_AP_PASSWORD (8 أحرف على الأقل، أو "" لشبكة مفتوحة)
+//   3) افتح المتصفح على 192.168.4.1 واختر شبكة المكان الجديد وأدخل كلمة مرورها
+//   4) تُحفظ الشبكة في فلاش ESP32 وتبقى بعد إعادة التشغيل
+#define WIFI_AP_NAME "RelaySetup-" DEVICE_ID
+#define WIFI_AP_PASSWORD "relay1234"
+#define WIFI_PORTAL_TIMEOUT_S 180   // مدة فتح شبكة الإعداد بالثواني (0 = بدون حد)
 
 // ============================================================
 // 2) إعدادات السيرفر — عدّل هنا
@@ -55,18 +68,27 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26, 27, 32, 33};
 
 #define PING_INTERVAL_MS 60000UL // نبضة إبقاء السيرفر مستيقظاً كل 60 ثانية
 #define WIFI_RETRY_MS 10000UL    // إعادة محاولة الواي فاي كل 10 ثوانٍ
+#define WIFI_PORTAL_AFTER_RETRIES 30UL // بعد 30 محاولة (~5 دقائق) بلا اتصال تُفتح شبكة الإعداد
 #define WS_RETRY_MS 5000UL       // إعادة محاولة WebSocket كل 5 ثوانٍ
 
 // ============================================================
 // المتغيرات العامة
 // ============================================================
 WebSocketsClient wsClient;
+WiFiManager wm;
 Preferences prefs;
 
 bool relayState[RELAY_COUNT] = {false, false, false, false};
 unsigned long lastPing = 0;
 unsigned long lastWifiTry = 0;
+uint16_t wifiRetries = 0;
 bool wsStarted = false;
+
+// تغيير الواي فاي القادم من الموقع (يُطبق في loop بعد إرسال الإقرار)
+String newWifiSsid = "";
+String newWifiPass = "";
+bool wifiChangePending = false;
+unsigned long wifiChangeAt = 0;
 
 // ============================================================
 // التحكم في الريليهات والحفظ في الفلاش
@@ -179,6 +201,29 @@ void handleMessage(const String &payload) {
     wsClient.sendTXT(out);
   } else if (strcmp(type, "pong") == 0) {
     // رد على نبضتنا الدورية
+  } else if (strcmp(type, "wifi") == 0) {
+    // تغيير شبكة الواي فاي من الموقع
+    const char *ssid = doc["ssid"] | "";
+    const char *pass = doc["password"] | "";
+    bool ok = strlen(ssid) > 0 && strlen(ssid) <= 32 && strlen(pass) <= 63;
+
+    JsonDocument ack;
+    ack["type"] = "wifi_ack";
+    ack["ok"] = ok;
+    ack["device"] = DEVICE_ID;
+    String out;
+    serializeJson(ack, out);
+    wsClient.sendTXT(out);
+
+    if (ok) {
+      newWifiSsid = ssid;
+      newWifiPass = pass;
+      wifiChangePending = true;
+      wifiChangeAt = millis() + 300;  // مهلة قصيرة ليصل الإقرار للسيرفر
+      Serial.printf("[WiFi] new network from website: %s — switching ...\n", ssid);
+    } else {
+      Serial.println("[WiFi] invalid wifi command");
+    }
   }
 
   if (changed) {
@@ -258,6 +303,25 @@ void startWebSocket() {
 }
 
 // ============================================================
+// شبكة إعداد الواي فاي عبر الهاتف (WiFiManager)
+// ============================================================
+void openConfigPortal() {
+  Serial.printf("[WiFi] opening setup portal \"%s\" — connect from phone and open 192.168.4.1\n", WIFI_AP_NAME);
+  wsClient.disconnect();
+  wsStarted = false;
+  wifiRetries = 0;
+
+  bool connected = wm.startConfigPortal(WIFI_AP_NAME, WIFI_AP_PASSWORD);
+  lastWifiTry = millis();
+
+  if (connected) {
+    Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+  } else {
+    Serial.println("[WiFi] setup portal closed without connection — will retry");
+  }
+}
+
+// ============================================================
 // setup
 // ============================================================
 void setup() {
@@ -276,29 +340,62 @@ void setup() {
   bool restored = loadState();
   Serial.printf("[NVS] previous state found: %s\n", restored ? "yes" : "no (default OFF)");
 
-  // الواي فاي
+  // الواي فاي عبر WiFiManager:
+  // يتصل بالشبكة المحفوظة، وإن لم توجد أو فشل الاتصال يفتح شبكة إعداد للهاتف
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  wm.setDarkMode(true);
+  wm.setTitle("Relay Setup");
+  wm.setConnectTimeout(20);
+  wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
+
+  Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", WIFI_AP_NAME);
+  if (!wm.autoConnect(WIFI_AP_NAME, WIFI_AP_PASSWORD)) {
+    Serial.println("[WiFi] setup portal timed out with no connection — restarting");
+    delay(1000);
+    ESP.restart();
+  }
+  Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   lastWifiTry = millis();
-  Serial.printf("[WiFi] connecting to %s ...\n", WIFI_SSID);
 }
 
 // ============================================================
 // loop
 // ============================================================
 void loop() {
+  // تطبيق تغيير الشبكة القادم من الموقع
+  if (wifiChangePending && (long)(millis() - wifiChangeAt) >= 0) {
+    wifiChangePending = false;
+    Serial.printf("[WiFi] switching to %s ...\n", newWifiSsid.c_str());
+    wsClient.disconnect();
+    wsStarted = false;
+    wifiRetries = 0;
+    WiFi.disconnect();
+    delay(100);
+    WiFi.begin(newWifiSsid.c_str(), newWifiPass.c_str());
+    lastWifiTry = millis();
+    newWifiSsid = "";
+    newWifiPass = "";  // لا نُبقي كلمة المرور في الذاكرة
+  }
+
   // إعادة اتصال الواي فاي تلقائياً
   if (WiFi.status() != WL_CONNECTED) {
     if (millis() - lastWifiTry >= WIFI_RETRY_MS) {
       lastWifiTry = millis();
-      Serial.printf("[WiFi] reconnecting to %s ...\n", WIFI_SSID);
-      WiFi.disconnect();
-      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+      wifiRetries++;
+      if (wifiRetries >= WIFI_PORTAL_AFTER_RETRIES) {
+        // فشل الاتصال بالشبكة المحفوظة طويلاً (مثلاً نُقلت اللوحة لمكان جديد)
+        openConfigPortal();
+      } else {
+        Serial.printf("[WiFi] reconnecting (attempt %u) ...\n", wifiRetries);
+        WiFi.reconnect();
+      }
     }
     delay(20);
     return;
   }
+  wifiRetries = 0;
 
   if (!wsStarted) {
     Serial.printf("[WiFi] connected, IP: %s\n", WiFi.localIP().toString().c_str());

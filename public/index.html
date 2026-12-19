@@ -34,6 +34,14 @@
           </div>
         </div>
         <div class="top-actions">
+          <button id="wifiBtn" class="icon-btn" type="button" aria-label="تغيير شبكة الواي فاي" title="الواي فاي">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.5 8.5a15 15 0 0 1 19 0" />
+              <path d="M5.5 12a10.5 10.5 0 0 1 13 0" />
+              <path d="M8.8 15.5a6 6 0 0 1 6.4 0" />
+              <circle cx="12" cy="19" r="1" fill="currentColor" />
+            </svg>
+          </button>
           <button id="prefsBtn" class="icon-btn" type="button" aria-label="التفضيلات المحفوظة" title="التفضيلات">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 6h9M17 6h3M4 12h4M12 12h8M4 18h10M18 18h2" />
@@ -145,6 +153,33 @@
         <div class="modal-actions">
           <button id="clearPrefsBtn" class="btn ghost" type="button">حذف الكل</button>
           <button class="btn primary" type="button" data-close>إغلاق</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- نافذة تغيير الواي فاي -->
+    <div class="modal" id="wifiModal" hidden>
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel glass" role="dialog" aria-modal="true" aria-labelledby="wifiTitle">
+        <div class="modal-head">
+          <h2 id="wifiTitle">تغيير شبكة الواي فاي</h2>
+          <button class="icon-btn small" type="button" data-close aria-label="إغلاق">×</button>
+        </div>
+        <p class="modal-desc">
+          تُرسل الشبكة الجديدة إلى اللوحة <strong id="wifiBoardName">esp32-1</strong> عبر اتصال مشفّر. تُحفظ في فلاش اللوحة فقط ولا يخزّنها السيرفر. استخدم شبكة 2.4GHz.
+        </p>
+        <p id="wifiStatus" class="form-status" hidden></p>
+        <label class="field">
+          <span>اسم الشبكة</span>
+          <input id="wifiSsidInput" type="text" dir="ltr" autocomplete="off" spellcheck="false" maxlength="32" placeholder="HomeWiFi" />
+        </label>
+        <label class="field">
+          <span>كلمة مرور الشبكة</span>
+          <input id="wifiPassInput" type="password" dir="ltr" autocomplete="new-password" spellcheck="false" maxlength="63" placeholder="اتركها فارغة إذا كانت الشبكة بلا كلمة مرور" />
+        </label>
+        <div class="modal-actions">
+          <button class="btn ghost" type="button" data-close>إلغاء</button>
+          <button id="wifiSendBtn" class="btn primary" type="button">تغيير الشبكة</button>
         </div>
       </div>
     </div>

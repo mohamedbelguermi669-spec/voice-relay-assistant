@@ -2,7 +2,7 @@
 // - يقدّم واجهة الهاتف PWA من مجلد public/
 // - WebSocket للهاتف: /ws/phone?device=...&token=...
 // - WebSocket للـ ESP32: /ws/esp32?device=...&token=...
-// - REST: /api/ai (أوامر عربية عبر Gemini) و /api/preferences و /api/health
+// - REST: /api/ai (أوامر عربية عبر RouterPlus أو Gemini) و /api/preferences و /api/health
 
 import 'dotenv/config';
 import crypto from 'node:crypto';
@@ -45,6 +45,10 @@ const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${en
 // نموذج احتياطي للإجابة المباشرة عن الأسئلة العامة (أكثر ثباتاً من 3.5-flash-lite)
 const GEMINI_DIRECT_MODEL = String(process.env.GEMINI_DIRECT_MODEL || 'gemini-3.1-flash-lite').trim();
 const GEMINI_DIRECT_URL = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_DIRECT_MODEL)}:generateContent`;
+// RouterPlus (بوابة متوافقة مع OpenAI) — تعمل مع عدة موديلات بمفتاح واحد
+const ROUTERPLUS_API_KEY = String(process.env.ROUTERPLUS_API_KEY || '').trim();
+const ROUTERPLUS_MODEL = String(process.env.ROUTERPLUS_MODEL || 'gpt-4o-mini').trim();
+const ROUTERPLUS_URL = 'https://api.routerplus.com/v1/chat/completions';
 
 // ============================================================
 // أدوات مساعدة
@@ -332,6 +336,169 @@ async function fetchWeather(city) {
   }
 }
 
+function buildChatMessages({ system, history, text }) {
+  const messages = [{ role: 'system', content: system }];
+  for (const item of history) {
+    messages.push({ role: item.role === 'assistant' ? 'assistant' : 'user', content: item.text });
+  }
+  messages.push({ role: 'user', content: text });
+  return messages;
+}
+
+function toOpenAITools() {
+  const lower = (value) => String(value || '').toLowerCase();
+  const convert = (schema) => {
+    if (!schema || typeof schema !== 'object') return schema;
+    const out = { ...schema };
+    if (out.type) out.type = lower(out.type);
+    if (out.properties) {
+      out.properties = Object.fromEntries(
+        Object.entries(out.properties).map(([key, value]) => [key, convert(value)]),
+      );
+    }
+    if (out.items) out.items = convert(out.items);
+    return out;
+  };
+  return TOOL_DECLARATIONS.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      ...(tool.parameters ? { parameters: convert(tool.parameters) } : {}),
+    },
+  }));
+}
+
+async function callRouterPlus(body) {
+  const response = await fetch(ROUTERPLUS_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${ROUTERPLUS_API_KEY}`,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(25000),
+  });
+  const data = await response.json().catch(() => ({}));
+  const requestId = response.headers.get('x-request-id') || '';
+  if (!response.ok) {
+    // التبديل على error_type كما توصي وثائق RouterPlus — لا على نص الرسالة
+    const errorType =
+      data?.error?.metadata?.error_type || response.headers.get('x-tm-error-code') || `http_${response.status}`;
+    const detail = data?.error?.message || `HTTP ${response.status}`;
+    const err = new Error(`RouterPlus ${errorType}: ${detail}`);
+    err.errorType = errorType;
+    err.requestId = requestId;
+    throw err;
+  }
+  const cost = data?.usage?.cost;
+  console.log(
+    `[routerplus] model=${body.model} cost=${cost != null ? `$${cost}` : '—'} request-id=${requestId || '—'}`,
+  );
+  return data;
+}
+
+async function askRouterPlus({ text, history, labels, prefs, board }) {
+  const data = await callRouterPlus({
+    model: ROUTERPLUS_MODEL,
+    max_tokens: 512,
+    temperature: 0.2,
+    messages: buildChatMessages({
+      system: buildSystemPrompt({ labels, prefs, board }),
+      history,
+      text,
+    }),
+    tools: toOpenAITools(),
+    tool_choice: 'auto',
+  });
+  const message = data?.choices?.[0]?.message || {};
+  const calls = [];
+  for (const toolCall of message.tool_calls || []) {
+    const name = toolCall?.function?.name;
+    if (!name) continue;
+    let args = {};
+    try {
+      args = JSON.parse(toolCall.function.arguments || '{}');
+    } catch {
+      args = {};
+    }
+    calls.push({ name, args });
+  }
+  const reply = String(message.content || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  return finalizeAiResult({
+    source: 'routerplus',
+    reply,
+    calls,
+    labels,
+    board,
+    direct: () => askRouterPlusDirect({ text, history }),
+  });
+}
+
+async function askRouterPlusDirect({ text, history }) {
+  try {
+    const data = await callRouterPlus({
+      model: ROUTERPLUS_MODEL,
+      max_tokens: 300,
+      temperature: 0.2,
+      messages: buildChatMessages({
+        system:
+          'أنت مساعد صوتي عربي. أجب عن سؤال المستخدم مباشرة بالعربية، بجملة أو جملتين قصيرتين ومفيدتين. لا تكتفِ بالترحيب أو السؤال عن كيف يمكنك المساعدة. لا تضف أسئلة متابعة.',
+        history,
+        text,
+      }),
+    });
+    return String(data?.choices?.[0]?.message?.content || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  } catch {
+    return '';
+  }
+}
+
+async function finalizeAiResult({ source, reply, calls, labels, board, direct }) {
+  const actions = [];
+  const added = [];
+  const removed = [];
+  const weatherResults = [];
+  for (const call of calls) {
+    if (call?.name === 'get_weather') {
+      const city = String(call?.args?.city || '').trim();
+      if (city) weatherResults.push(await fetchWeather(city));
+      continue;
+    }
+    const action = normalizeCall(call, labels, added, removed);
+    if (action) actions.push(action);
+  }
+  const finalActions = actions.slice(0, 3);
+  let finalReply = reply;
+
+  if (weatherResults.length) {
+    finalReply = weatherResults.join(' ');
+  } else if (finalActions.some((a) => a.type === 'get')) {
+    // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
+    finalReply = stateReply(labels, board);
+  } else if (!finalReply && added.length) {
+    finalReply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
+  } else if (!finalReply && removed.length) {
+    finalReply = 'تم حذف التفضيل من الذاكرة.';
+  } else if (!finalActions.length && isGenericGreeting(finalReply)) {
+    // النموذج رد بترحيب بدل الجواب → أعد السؤال بدون أدوات للحصول على إجابة مباشرة
+    const directReply = direct ? await direct().catch(() => '') : '';
+    finalReply = directReply && !isGenericGreeting(directReply) ? directReply : finalReply || fallbackReply(finalActions, labels);
+  } else if (!finalReply) {
+    finalReply = fallbackReply(finalActions, labels);
+  }
+
+  const action = finalActions[0] || { type: 'none' };
+  return {
+    source,
+    action,
+    actions: finalActions,
+    reply: cleanReply(finalReply),
+    addedPreferences: added,
+    removedPreferences: removed,
+  };
+}
+
 async function askGemini({ text, history, labels, prefs, board }) {
   const body = {
     systemInstruction: { parts: [{ text: buildSystemPrompt({ labels, prefs, board }) }] },
@@ -358,7 +525,7 @@ async function askGemini({ text, history, labels, prefs, board }) {
   }
 
   const parts = (data?.candidates?.[0]?.content?.parts || []).filter((p) => p && !p.thought);
-  let reply = parts
+  const reply = parts
     .filter((p) => typeof p.text === 'string')
     .map((p) => p.text)
     .join(' ')
@@ -367,47 +534,14 @@ async function askGemini({ text, history, labels, prefs, board }) {
     .slice(0, 400);
 
   const calls = parts.filter((p) => p.functionCall).map((p) => p.functionCall);
-  const actions = [];
-  const added = [];
-  const removed = [];
-  const weatherResults = [];
-  for (const call of calls) {
-    if (call?.name === 'get_weather') {
-      const city = String(call?.args?.city || '').trim();
-      if (city) weatherResults.push(await fetchWeather(city));
-      continue;
-    }
-    const action = normalizeCall(call, labels, added, removed);
-    if (action) actions.push(action);
-  }
-  const finalActions = actions.slice(0, 3);
-
-  if (weatherResults.length) {
-    reply = weatherResults.join(' ');
-  } else if (finalActions.some((a) => a.type === 'get')) {
-    // نجيب بالحالة الفعلية من الذاكرة حتى لا يذكر الموديل حالة غير دقيقة
-    reply = stateReply(labels, board);
-  } else if (!reply && added.length) {
-    reply = `تمام، حفظت: ${added.map((item) => item.text).join('؛ ')}.`;
-  } else if (!reply && removed.length) {
-    reply = 'تم حذف التفضيل من الذاكرة.';
-  } else if (!finalActions.length && isGenericGreeting(reply)) {
-    // النموذج رد بترحيب بدل الجواب → أعد السؤال بدون أدوات للحصول على إجابة مباشرة
-    const direct = await askGeminiDirect({ text, history }).catch(() => '');
-    reply = direct && !isGenericGreeting(direct) ? direct : reply || fallbackReply(finalActions, labels);
-  } else if (!reply) {
-    reply = fallbackReply(finalActions, labels);
-  }
-
-  const action = finalActions[0] || { type: 'none' };
-  return {
+  return finalizeAiResult({
     source: 'gemini',
-    action,
-    actions: finalActions,
-    reply: cleanReply(reply),
-    addedPreferences: added,
-    removedPreferences: removed,
-  };
+    reply,
+    calls,
+    labels,
+    board,
+    direct: () => askGeminiDirect({ text, history }),
+  });
 }
 
 // ============================================================
@@ -595,7 +729,9 @@ app.get('/api/health', (req, res) => {
     ok: true,
     service: 'voice-relay-assistant',
     gemini: Boolean(GEMINI_API_KEY),
-    model: GEMINI_MODEL,
+    routerplus: Boolean(ROUTERPLUS_API_KEY),
+    provider: ROUTERPLUS_API_KEY ? 'routerplus' : GEMINI_API_KEY ? 'gemini' : 'local',
+    model: ROUTERPLUS_API_KEY ? ROUTERPLUS_MODEL : GEMINI_MODEL,
     tokenRequired: Boolean(TOKEN),
     relays: getRelays(),
     updatedAt: getState().updatedAt,
@@ -656,20 +792,39 @@ app.post('/api/ai', requireAuth, async (req, res) => {
   }
 
   try {
-    const result = GEMINI_API_KEY
-      ? await askGemini({ text, history, labels, prefs, board })
-      : localFallback({ text, labels, board });
+    const result = ROUTERPLUS_API_KEY
+      ? await askRouterPlus({ text, history, labels, prefs, board })
+      : GEMINI_API_KEY
+        ? await askGemini({ text, history, labels, prefs, board })
+        : localFallback({ text, labels, board });
     return res.json({ ok: true, ...result });
   } catch (err) {
-    console.error('[ai] فشل طلب Gemini:', err.message);
+    if (err?.errorType === 'insufficient_quota') {
+      // لا نعيد المحاولة: الرصيد أو حد الإنفاق يحتاج تدخل الإنسان
+      console.error(`[ai] رصيد RouterPlus غير كافٍ (request-id: ${err.requestId || '—'}):`, err.message);
+      return res.status(402).json({
+        ok: false,
+        code: 'insufficient_quota',
+        error: 'رصيد RouterPlus غير كافٍ. أضف رصيداً من https://app.routerplus.com/console/billing ثم أعد المحاولة.',
+      });
+    }
+    console.error('[ai] فشل طلب الذكاء الاصطناعي:', err.message);
     return res.status(502).json({
       ok: false,
-      error: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. تحقق من مفتاح GEMINI_API_KEY أو حاول مرة أخرى.',
+      error: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. تحقق من مفتاح ROUTERPLUS_API_KEY أو GEMINI_API_KEY أو حاول مرة أخرى.',
     });
   }
 });
 
 // ---------- مساعد: Microsoft Edge TTS (مجاني) ----------
+const ttsCache = new Map(); // key → Buffer (نصوص قصيرة متكررة)
+const TTS_CACHE_MAX = 150;
+
+function cacheTts(key, buf) {
+  if (ttsCache.size >= TTS_CACHE_MAX) ttsCache.delete(ttsCache.keys().next().value);
+  ttsCache.set(key, buf);
+}
+
 async function synthesizeEdgeTTS(text, pitch, rate) {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
   const tts = new MsEdgeTTS();
@@ -700,6 +855,14 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
   const pitch = Number.parseFloat(req.query.pitch) || 1;
   const rate = Number.parseFloat(req.query.rate) || 1;
+
+  const cacheKey = `${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
+  const cached = ttsCache.get(cacheKey);
+  if (cached) {
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(cached);
+  }
 
   const googleKey = String(process.env.GOOGLE_TTS_API_KEY || '').trim();
   if (googleKey) {
@@ -738,6 +901,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   // Fallback 1: Microsoft Edge TTS (مجاني، يدعم النبرة/العواطف)
   try {
     const buf = await synthesizeEdgeTTS(text, pitch, rate);
+    cacheTts(cacheKey, buf);
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
     return res.send(buf);
@@ -873,9 +1037,33 @@ function syncBoard(ws) {
 }
 
 // تنفيذ أمر من الهاتف: تحديث الذاكرة + الحفظ + البث + إرسال الأمر إلى ESP32
-function applyPhoneAction(msg) {
+function applyPhoneAction(msg, ws) {
   const type = msg?.type;
   const board = sanitizeDevice(msg?.board);
+
+  // تغيير شبكة الواي فاي للوحة من الموقع (لا تُحفظ على السيرفر، تُمرّر فقط)
+  if (type === 'wifi') {
+    const reply = (ok, message) => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'wifi_result', ok, board, message }));
+      }
+    };
+    const ssid = typeof msg.ssid === 'string' ? msg.ssid.trim() : '';
+    const password = typeof msg.password === 'string' ? msg.password : '';
+    if (!ssid || ssid.length > 32 || /[\r\n]/.test(ssid)) {
+      return reply(false, 'اسم الشبكة غير صالح');
+    }
+    if (password.length > 63 || /[\r\n]/.test(password)) {
+      return reply(false, 'كلمة مرور الشبكة غير صالحة');
+    }
+    const online = [...boards.values()].some((b) => b.device === board);
+    if (!online) {
+      return reply(false, `اللوحة ${board} غير متصلة. لا يمكن تغيير الواي فاي الآن.`);
+    }
+    sendToBoards({ type: 'wifi', ssid, password }, board);
+    console.log(`[wifi] طلب تغيير شبكة اللوحة ${board} إلى: ${ssid}`);
+    return reply(true, 'أُرسل الأمر إلى اللوحة. قد تنقطع لحظات ثم تتصل بالشبكة الجديدة.');
+  }
 
   if (type === 'set') {
     const relay = clampRelay(msg.relay);
@@ -951,7 +1139,7 @@ wss.on('connection', (ws) => {
     if (!msg || typeof msg !== 'object') return;
 
     if (ws.role === 'phone') {
-      applyPhoneAction(msg);
+      applyPhoneAction(msg, ws);
       return;
     }
 
@@ -963,6 +1151,22 @@ wss.on('connection', (ws) => {
       return;
     }
     if (msg.type === 'pong') return;
+    if (msg.type === 'wifi_ack') {
+      // اللوحة استلمت بيانات الشبكة الجديدة — أعلم الهواتف
+      const ok = Boolean(msg.ok);
+      const payload = JSON.stringify({
+        type: 'wifi_result',
+        ok,
+        board: ws.device,
+        message: ok
+          ? 'استلمت اللوحة البيانات وتنتقل إلى الشبكة الجديدة الآن.'
+          : 'رفضت اللوحة بيانات الشبكة الجديدة.',
+      });
+      for (const phone of phones.keys()) {
+        if (phone.readyState === WebSocket.OPEN) phone.send(payload);
+      }
+      return;
+    }
     if (msg.type === 'state') {
       handleBoardState(msg, ws);
     }
@@ -998,7 +1202,7 @@ heartbeat.unref?.();
 
 server.listen(PORT, HOST, () => {
   console.log(`✅ المساعد الصوتي يعمل على http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
-  console.log(`   الذكاء الاصطناعي: ${GEMINI_API_KEY ? `Gemini (${GEMINI_MODEL})` : 'غير مضبوط — وضع احتياطي محلي'}`);
+  console.log(`   الذكاء الاصطناعي: ${ROUTERPLUS_API_KEY ? `RouterPlus (${ROUTERPLUS_MODEL})` : GEMINI_API_KEY ? `Gemini (${GEMINI_MODEL})` : 'غير مضبوط — وضع احتياطي محلي'}`);
   console.log(`   رمز الدخول TOKEN: ${TOKEN ? 'مفعّل' : 'غير مضبوط (الحماية معطلة)'}`);
 });
 

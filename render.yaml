@@ -9,6 +9,10 @@ services:
     envVars:
       - key: TOKEN
         sync: false
+      - key: ROUTERPLUS_API_KEY
+        sync: false
+      - key: ROUTERPLUS_MODEL
+        value: gpt-4o-mini
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

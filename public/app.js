@@ -57,6 +57,13 @@ const settingsError = $('settingsError');
 const serverInput = $('serverInput');
 const tokenInput = $('tokenInput');
 const saveTokenBtn = $('saveTokenBtn');
+const wifiBtn = $('wifiBtn');
+const wifiModal = $('wifiModal');
+const wifiBoardName = $('wifiBoardName');
+const wifiStatus = $('wifiStatus');
+const wifiSsidInput = $('wifiSsidInput');
+const wifiPassInput = $('wifiPassInput');
+const wifiSendBtn = $('wifiSendBtn');
 const toastEl = $('toast');
 
 // في تطبيق أندرويد (Capacitor) نستخدم الإضافة الأصلية SpeechPlugin،
@@ -291,6 +298,7 @@ function connectWS() {
       return;
     }
     if (msg && msg.type === 'state') applyServerState(msg);
+    else if (msg && msg.type === 'wifi_result') handleWifiResult(msg);
   };
 
   socket.onclose = () => {
@@ -534,101 +542,97 @@ function unlockSpeech() {
   }
 }
 
-function speak(text, emotion) {
-  if (!text) return;
-  const emo = emotion || detectEmotion(text);
-  if (nativeSpeech) {
+// صوت واحد يعمل في الوقت نفسه
+let activeAudio = null;
+let activeAudioUrl = null;
+let speakSeq = 0;
+
+function stopAudio() {
+  if (activeAudio) {
     try {
-      const result = nativeSpeech.speak({ text, language: 'ar-SA', pitch: emo.pitch, rate: emo.rate });
-      if (result && typeof result.then === 'function') {
-        result.catch(() => {
-          // fallback handled below is not reachable here; try web speech
-          if ('speechSynthesis' in window) {
-            // reuse by calling speak again without nativeSpeech
-          }
-          speakFallbackAudio(text, emo);
-        });
-      }
-      return;
+      activeAudio.pause();
     } catch {
-      // المتابعة إلى speechSynthesis
+      // تجاهل
     }
+    activeAudio = null;
   }
-  if (!('speechSynthesis' in window)) {
-    speakFallbackAudio(text, emo);
-    return;
+  if (activeAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeAudioUrl);
+    } catch {
+      // تجاهل
+    }
+    activeAudioUrl = null;
   }
   try {
-    const synth = window.speechSynthesis;
-    synth.resume();
-    const voices = synth.getVoices();
-    const hasArabic = (voices || []).some((v) => /^ar/i.test(v.lang || '') || /arab/i.test(v.name || ''));
-
-    if (hasArabic) {
-      synth.cancel();
-      const doSpeak = (vs) => {
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = 'ar-SA';
-        utterance.rate = emo.rate;
-        utterance.pitch = emo.pitch;
-        utterance.volume = 1;
-        const arabicVoice =
-          (vs || []).find((v) => /^ar([-_]|$)/i.test(v.lang || '')) ||
-          (vs || []).find((v) => /arab/i.test(v.name || '')) ||
-          (vs || []).find((v) => /ar/i.test(v.lang || ''));
-        if (arabicVoice) utterance.voice = arabicVoice;
-        let finished = false;
-        utterance.onend = () => { finished = true; };
-        utterance.onerror = () => {
-          if (!finished) speakFallbackAudio(text, emo);
-        };
-        synth.speak(utterance);
-      };
-      if (voices && voices.length) {
-        doSpeak(voices);
-      } else {
-        let done = false;
-        const handler = () => {
-          if (done) return;
-          done = true;
-          synth.removeEventListener('voiceschanged', handler);
-          const vs = synth.getVoices();
-          if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
-          else speakFallbackAudio(text, emo);
-        };
-        synth.addEventListener('voiceschanged', handler);
-        setTimeout(() => {
-          if (done) return;
-          done = true;
-          synth.removeEventListener('voiceschanged', handler);
-          const vs = synth.getVoices();
-          if ((vs || []).some((v) => /^ar/i.test(v.lang || ''))) doSpeak(vs);
-          else speakFallbackAudio(text, emo);
-        }, 1500);
-      }
-    } else {
-      // لا توجد أصوات عربية → استخدم الصوت من السيرفر
-      speakFallbackAudio(text, emo);
-    }
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   } catch {
-    // بعض المتصفحات تمنع النطق بدون تفاعل
-    speakFallbackAudio(text, emo);
+    // تجاهل
   }
 }
 
-function speakFallbackAudio(text, emotion) {
-  if (!text) return;
-  const emo = emotion || detectEmotion(text);
+// 1) صوت عصبي طبيعي من السيرفر (Edge TTS) — الخيار الافتراضي
+async function speakFromServer(text, emo, seq) {
   try {
     const token = getToken();
     const url = apiUrl(
       `/api/tts?text=${encodeURIComponent(text)}&pitch=${encodeURIComponent(emo.pitch)}&rate=${encodeURIComponent(emo.rate)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
     );
-    const audio = new Audio(url);
-    audio.play().catch(() => {});
+    const res = await fetch(url);
+    if (!res.ok) return false;
+    const blob = await res.blob();
+    if (!blob.size || seq !== speakSeq) return false;
+    const objUrl = URL.createObjectURL(blob);
+    const audio = new Audio(objUrl);
+    activeAudio = audio;
+    activeAudioUrl = objUrl;
+    await audio.play();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 2) نطق محلي احتياطي (أندرويد أو المتصفح) عند تعذر صوت السيرفر
+function speakLocal(text, emo) {
+  if (nativeSpeech) {
+    try {
+      const result = nativeSpeech.speak({ text, language: 'ar-SA', pitch: emo.pitch, rate: emo.rate });
+      if (result && typeof result.catch === 'function') result.catch(() => {});
+      return;
+    } catch {
+      // المتابعة إلى speechSynthesis
+    }
+  }
+  if (!('speechSynthesis' in window)) return;
+  try {
+    const synth = window.speechSynthesis;
+    synth.resume();
+    const voices = synth.getVoices() || [];
+    const arabicVoice =
+      voices.find((v) => /^ar([-_]|$)/i.test(v.lang || '')) || voices.find((v) => /arab/i.test(v.name || ''));
+    if (!arabicVoice) return;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = arabicVoice.lang || 'ar-SA';
+    utterance.voice = arabicVoice;
+    utterance.rate = emo.rate;
+    utterance.pitch = emo.pitch;
+    utterance.volume = 1;
+    synth.speak(utterance);
   } catch {
     // تجاهل
   }
+}
+
+function speak(text, emotion) {
+  if (!text) return;
+  const emo = emotion || detectEmotion(text);
+  const seq = ++speakSeq;
+  stopAudio();
+  speakFromServer(text, emo, seq).then((ok) => {
+    if (!ok && seq === speakSeq) speakLocal(text, emo);
+  });
 }
 
 if ('speechSynthesis' in window) {
@@ -1128,7 +1132,7 @@ prefsBtn.addEventListener('click', () => {
 
 settingsBtn.addEventListener('click', () => openSettings(''));
 
-[prefsModal, settingsModal].forEach((modal) => {
+[prefsModal, settingsModal, wifiModal].forEach((modal) => {
   modal.addEventListener('click', (event) => {
     if (event.target.closest('[data-close]')) closeModal(modal);
   });
@@ -1138,6 +1142,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     closeModal(prefsModal);
     closeModal(settingsModal);
+    closeModal(wifiModal);
   }
 });
 
@@ -1165,6 +1170,60 @@ saveTokenBtn.addEventListener('click', () => {
 
 tokenInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') saveTokenBtn.click();
+});
+
+// ============================================================
+// تغيير شبكة الواي فاي من الموقع
+// ============================================================
+function showWifiStatus(message, ok) {
+  wifiStatus.textContent = message || '';
+  wifiStatus.hidden = !message;
+  wifiStatus.className = ok ? 'form-status ok' : 'form-status err';
+}
+
+function handleWifiResult(msg) {
+  if (msg.board && msg.board !== state.board) return;
+  const message = msg.message || (msg.ok ? 'تم الإرسال' : 'تعذّر تغيير الشبكة');
+  showWifiStatus(message, Boolean(msg.ok));
+  toast(message);
+}
+
+function openWifiModal() {
+  wifiSsidInput.value = '';
+  wifiPassInput.value = '';
+  showWifiStatus('', true);
+  wifiBoardName.textContent = state.board;
+  openModal(wifiModal);
+}
+
+wifiBtn.addEventListener('click', openWifiModal);
+
+wifiSendBtn.addEventListener('click', () => {
+  const ssid = wifiSsidInput.value.trim();
+  const password = wifiPassInput.value;
+  if (!ssid) {
+    showWifiStatus('أدخل اسم الشبكة الجديدة', false);
+    wifiSsidInput.focus();
+    return;
+  }
+  if (password.length > 0 && password.length < 8) {
+    showWifiStatus('كلمة مرور الواي فاي يجب أن تكون 8 أحرف على الأقل، أو اتركها فارغة لشبكة مفتوحة', false);
+    return;
+  }
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    showWifiStatus('غير متصل بالسيرفر. انتظر عودة الاتصال ثم أعد المحاولة.', false);
+    return;
+  }
+  showWifiStatus('جارٍ إرسال البيانات إلى اللوحة...', true);
+  if (!safeSend({ type: 'wifi', board: state.board, ssid, password })) {
+    showWifiStatus('تعذّر إرسال الأمر. حاول مرة أخرى.', false);
+    return;
+  }
+  wifiPassInput.value = '';
+});
+
+wifiPassInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') wifiSendBtn.click();
 });
 
 // ============================================================
