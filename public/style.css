@@ -404,6 +404,49 @@ html[dir='ltr'] #settingsBtn {
   display: block;
 }
 
+/* زر كلمة التنبيه «سينكو» */
+.wake-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #dbe4ff;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  transition: background 0.2s, border-color 0.2s, color 0.2s, box-shadow 0.2s;
+}
+
+.wake-chip:hover {
+  background: var(--glass-strong);
+}
+
+.wake-chip[hidden] {
+  display: none;
+}
+
+.wake-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+  flex: none;
+}
+
+.wake-chip.on {
+  color: #b9ffd9;
+  border-color: rgba(34, 224, 122, 0.4);
+  background: rgba(34, 224, 122, 0.1);
+}
+
+.wake-chip.on .wake-dot {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  animation: softPulse 2s ease-in-out infinite;
+}
+
 /* نبضات متحركة حول زر الميكروفون */
 .mic::before,
 .mic::after {

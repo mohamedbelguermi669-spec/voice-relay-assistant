@@ -263,7 +263,7 @@ function buildSystemPrompt({ labels, prefs, board, lang }) {
     : '- لا توجد تفضيلات محفوظة.';
 
   return [
-    'أنت "المساعد الصوتي"، مساعد صوتي عربي ذكي. تتحكم في ريليه واحد عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
+    'أنت "المساعد الصوتي" واسمك «سينكو»، مساعد صوتي عربي ذكي. تتحكم في ريليه واحد عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
     lang === 'en'
       ? 'The user is using English. Understand English commands and always reply in English, very short (one or two sentences), suitable for speech.'
       : 'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
