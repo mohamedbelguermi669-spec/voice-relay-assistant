@@ -1042,8 +1042,8 @@ function updateWakeUI() {
   wakeBtn.classList.toggle('on', wakeEnabled);
   wakeBtn.setAttribute('aria-pressed', String(wakeEnabled));
   wakeBtn.title = wakeEnabled
-    ? t('كلمة التنبيه مفعّلة — اضغط للإيقاف', 'Wake word is on — tap to stop')
-    : t(`تشغيل كلمة التنبيه «${WAKE_WORD}»`, `Turn on wake word "${WAKE_WORD_EN}"`);
+    ? t(`«${WAKE_WORD}» مفعّلة — اضغط للإيقاف`, `"${WAKE_WORD_EN}" is on — tap to stop`)
+    : t(`تشغيل «${WAKE_WORD}»`, `Turn on "${WAKE_WORD_EN}"`);
   updateMicHint();
 }
 
@@ -1065,8 +1065,8 @@ function setWakeEnabled(on, silent) {
   if (!silent) {
     toast(
       wakeEnabled
-        ? t(`كلمة التنبيه مفعّلة: قل «${WAKE_WORD}» ثم أمرك`, `Wake word on: say "${WAKE_WORD_EN}" then your command`)
-        : t('تم إيقاف كلمة التنبيه', 'Wake word off'),
+        ? t(`«${WAKE_WORD}» مفعّلة: قل «${WAKE_WORD}» ثم أمرك`, `"${WAKE_WORD_EN}" is on: say "${WAKE_WORD_EN}" then your command`)
+        : t(`تم إيقاف «${WAKE_WORD}»`, `"${WAKE_WORD_EN}" is off`),
     );
   }
 }
@@ -1716,6 +1716,7 @@ const UI_EN = {
   'اتركه فارغاً إذا لم تضبط TOKEN': 'Leave empty if TOKEN is not set',
   'حفظ وإعادة الاتصال': 'Save and reconnect',
   'كلمة التنبيه: سينكو': 'Wake word: Sinko',
+  'سينكو': 'Sinko',
   'لوحات ESP32': 'ESP32 boards',
   'لا توجد لوحات ESP32 متصلة بعد': 'No ESP32 boards connected yet',
   'اسم اللوحة': 'Board name',
