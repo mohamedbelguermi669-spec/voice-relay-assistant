@@ -1112,12 +1112,13 @@ server.on('upgrade', (req, socket, head) => {
 
 function statePayload() {
   const devices = getAllStates();
-  if (!devices[DEFAULT_DEVICE]) {
+  // أضف الجهاز الافتراضي فقط إن لم تكن هناك أي لوحة معروفة بعد
+  if (!Object.keys(devices).length) {
     devices[DEFAULT_DEVICE] = { relays: Array(RELAY_COUNT).fill(false), updatedAt: null };
   }
   const online = [...new Set([...boards.values()].map((b) => b.device))];
   const known = [...new Set([...Object.keys(devices), ...online, ...listDevices()])].sort();
-  const base = devices[DEFAULT_DEVICE];
+  const base = devices[DEFAULT_DEVICE] || devices[known[0]];
   return JSON.stringify({
     type: 'state',
     relays: base.relays,

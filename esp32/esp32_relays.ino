@@ -30,6 +30,7 @@
  */
 
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <WiFiManager.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
@@ -40,11 +41,10 @@
 // ============================================================
 // لا تكتب اسم الشبكة وكلمة مرورها هنا.
 // أول تشغيل، أو إذا فشل الاتصال بالشبكة المحفوظة، يفتح ESP32 شبكة خاصة:
-//   1) اتصل من الهاتف بالشبكة: WIFI_AP_NAME
+// 1) اتصل من الهاتف بالشبكة: RelaySetup-<معرّف اللوحة> (مثال: RelaySetup-esp32-a1b2c3)
 //   2) بكلمة المرور: WIFI_AP_PASSWORD (8 أحرف على الأقل، أو "" لشبكة مفتوحة)
 //   3) افتح المتصفح على 192.168.4.1 واختر شبكة المكان الجديد وأدخل كلمة مرورها
 //   4) تُحفظ الشبكة في فلاش ESP32 وتبقى بعد إعادة التشغيل
-#define WIFI_AP_NAME "RelaySetup-" DEVICE_ID
 #define WIFI_AP_PASSWORD "relay1234"
 #define WIFI_PORTAL_TIMEOUT_S 180   // مدة فتح شبكة الإعداد بالثواني (0 = بدون حد)
 
@@ -57,7 +57,7 @@
 #define SERVER_PORT 443          // 443 لـ wss على Render — أو 3000 لسيرفر محلي
 #define SERVER_SSL true          // false عند الاتصال المحلي بدون TLS
 #define SERVER_TOKEN "ضع_نفس_رمز_TOKEN_هنا"
-#define DEVICE_ID "esp32-1"      // معرّف فريد لكل لوحة (مثال: esp32-1، esp32-2) — كل لوحة لها حالة مستقلة
+#define DEVICE_ID "auto"         // "auto" = معرّف فريد تلقائي من عنوان MAC لكل لوحة (مثل esp32-a1b2c3) — ارفع نفس الكود على أي عدد من اللوحات. أو اكتب اسماً ثابتاً مثل "esp32-1".
 
 // ============================================================
 // 3) إعدادات الريليهات — عدّل هنا
@@ -70,6 +70,25 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 #define WIFI_RETRY_MS 10000UL    // إعادة محاولة الواي فاي كل 10 ثوانٍ
 #define WIFI_PORTAL_AFTER_RETRIES 30UL // بعد 30 محاولة (~5 دقائق) بلا اتصال تُفتح شبكة الإعداد
 #define WS_RETRY_MS 5000UL       // إعادة محاولة WebSocket كل 5 ثوانٍ
+
+// ============================================================
+// معرّف اللوحة (تلقائي من MAC إن كان DEVICE_ID = "auto")
+// ============================================================
+String deviceId = "esp32";
+String apName = "RelaySetup-esp32";
+
+String makeAutoDeviceId() {
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "esp32-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  return String(buf);
+}
+
+void initDeviceId() {
+  deviceId = (strcmp(DEVICE_ID, "auto") == 0) ? makeAutoDeviceId() : String(DEVICE_ID);
+  apName = "RelaySetup-" + deviceId;
+}
 
 // ============================================================
 // المتغيرات العامة
@@ -137,7 +156,7 @@ bool loadState() {
 void sendState() {
   JsonDocument doc;
   doc["type"] = "state";
-  doc["device"] = DEVICE_ID;
+  doc["device"] = deviceId;
   JsonArray relays = doc["relays"].to<JsonArray>();
   for (uint8_t i = 0; i < RELAY_COUNT; i++) {
     relays.add(relayState[i]);
@@ -151,7 +170,7 @@ void sendState() {
 void sendPing() {
   JsonDocument doc;
   doc["type"] = "ping";
-  doc["device"] = DEVICE_ID;
+  doc["device"] = deviceId;
   String out;
   serializeJson(doc, out);
   wsClient.sendTXT(out);
@@ -210,7 +229,7 @@ void handleMessage(const String &payload) {
     JsonDocument ack;
     ack["type"] = "wifi_ack";
     ack["ok"] = ok;
-    ack["device"] = DEVICE_ID;
+    ack["device"] = deviceId;
     String out;
     serializeJson(ack, out);
     wsClient.sendTXT(out);
@@ -272,7 +291,7 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t length) {
 // ============================================================
 String buildWsPath() {
   String path = "/ws/esp32?device=";
-  path += DEVICE_ID;
+  path += deviceId;
   if (strlen(SERVER_TOKEN) > 0) {
     path += "&token=";
     path += SERVER_TOKEN;
@@ -306,12 +325,12 @@ void startWebSocket() {
 // شبكة إعداد الواي فاي عبر الهاتف (WiFiManager)
 // ============================================================
 void openConfigPortal() {
-  Serial.printf("[WiFi] opening setup portal \"%s\" — connect from phone and open 192.168.4.1\n", WIFI_AP_NAME);
+  Serial.printf("[WiFi] opening setup portal \"%s\" — connect from phone and open 192.168.4.1\n", apName.c_str());
   wsClient.disconnect();
   wsStarted = false;
   wifiRetries = 0;
 
-  bool connected = wm.startConfigPortal(WIFI_AP_NAME, WIFI_AP_PASSWORD);
+  bool connected = wm.startConfigPortal(apName.c_str(), WIFI_AP_PASSWORD);
   lastWifiTry = millis();
 
   if (connected) {
@@ -329,6 +348,10 @@ void setup() {
   delay(200);
   Serial.println();
   Serial.println("=== Voice Relay Assistant — ESP32 ===");
+
+  // معرّف اللوحة: تلقائي من MAC أو ثابت حسب DEVICE_ID
+  initDeviceId();
+  Serial.printf("[device] id=%s, setup AP=%s\n", deviceId.c_str(), apName.c_str());
 
   // اضبط كل الريليهات على الإطفاء أولاً (حالة آمنة)
   for (uint8_t i = 0; i < RELAY_COUNT; i++) {
@@ -350,8 +373,8 @@ void setup() {
   wm.setConnectTimeout(20);
   wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
 
-  Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", WIFI_AP_NAME);
-  if (!wm.autoConnect(WIFI_AP_NAME, WIFI_AP_PASSWORD)) {
+  Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
+  if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
     Serial.println("[WiFi] setup portal timed out with no connection — restarting");
     delay(1000);
     ESP.restart();
