@@ -572,24 +572,31 @@ function stopAudio() {
 }
 
 // 1) صوت عصبي طبيعي من السيرفر (Edge TTS) — الخيار الافتراضي
+// يعيد { ok: true } أو { ok: false, reason } لمعرفة سبب الفشل
 async function speakFromServer(text, emo, seq) {
+  let res;
   try {
     const token = getToken();
     const url = apiUrl(
       `/api/tts?text=${encodeURIComponent(text)}&pitch=${encodeURIComponent(emo.pitch)}&rate=${encodeURIComponent(emo.rate)}${token ? `&token=${encodeURIComponent(token)}` : ''}`,
     );
-    const res = await fetch(url);
-    if (!res.ok) return false;
+    res = await fetch(url);
+  } catch {
+    return { ok: false, reason: 'network' };
+  }
+  if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
+  try {
     const blob = await res.blob();
-    if (!blob.size || seq !== speakSeq) return false;
+    if (seq !== speakSeq) return { ok: false, reason: 'superseded' };
+    if (!blob.size) return { ok: false, reason: 'empty' };
     const objUrl = URL.createObjectURL(blob);
     const audio = new Audio(objUrl);
     activeAudio = audio;
     activeAudioUrl = objUrl;
     await audio.play();
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: (err && err.name) || 'play' };
   }
 }
 
@@ -630,8 +637,14 @@ function speak(text, emotion) {
   const emo = emotion || detectEmotion(text);
   const seq = ++speakSeq;
   stopAudio();
-  speakFromServer(text, emo, seq).then((ok) => {
-    if (!ok && seq === speakSeq) speakLocal(text, emo);
+  speakFromServer(text, emo, seq).then((r) => {
+    if (seq !== speakSeq) return;
+    if (r.ok) return;
+    if (r.reason !== 'superseded') {
+      console.warn('[tts] server voice failed:', r.reason);
+      toast(`صوت السيرفر غير متاح (${r.reason}) — أستخدم الصوت المحلي`);
+    }
+    speakLocal(text, emo);
   });
 }
 

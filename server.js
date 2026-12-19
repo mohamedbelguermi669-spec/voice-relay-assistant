@@ -847,6 +847,40 @@ async function synthesizeEdgeTTS(text, pitch, rate) {
   return buf;
 }
 
+// تشخيص الصوت: يفحص محرّكي النطق بنص قصير ثابت (بدون نص من المستخدم)
+let lastTtsDiag = 0;
+app.get('/api/tts/diag', async (req, res) => {
+  const now = Date.now();
+  if (now - lastTtsDiag < 5000) return res.status(429).json({ ok: false, error: 'too soon' });
+  lastTtsDiag = now;
+  const out = { ok: false, edge: null, translate: null };
+  try {
+    const t0 = Date.now();
+    const buf = await synthesizeEdgeTTS('مرحبا', 1, 1);
+    out.edge = { ok: true, bytes: buf.length, ms: Date.now() - t0 };
+  } catch (err) {
+    out.edge = { ok: false, error: err.message };
+  }
+  try {
+    const t0 = Date.now();
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ar&client=tw-ob&q=${encodeURIComponent('مرحبا')}`;
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    const b = Buffer.from(await r.arrayBuffer());
+    out.translate = { ok: r.ok && b.length > 0, status: r.status, bytes: b.length, ms: Date.now() - t0 };
+  } catch (err) {
+    out.translate = { ok: false, error: err.message };
+  }
+  out.ok = Boolean(out.edge?.ok || out.translate?.ok);
+  return res.json(out);
+});
+
 // ---------- نطق احتياطي (TTS) ----------
 // 1) Google Cloud TTS (إذا ضُبط GOOGLE_TTS_API_KEY): عواطف/نبرة حقيقية.
 // 2) Google Translate TTS (fallback): غير رسمي، قد يتغير.
@@ -861,6 +895,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   if (cached) {
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-TTS-Engine', 'cache');
     return res.send(cached);
   }
 
@@ -891,6 +926,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
       if (!audio.length) throw new Error('empty audio');
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-TTS-Engine', 'google');
       return res.send(audio);
     } catch (err) {
       console.error('[tts:google] فشل:', err.message);
@@ -904,6 +940,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     cacheTts(cacheKey, buf);
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-TTS-Engine', 'edge');
     return res.send(buf);
   } catch (err) {
     console.error('[tts:edge] فشل:', err.message);
@@ -925,6 +962,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     const buf = Buffer.from(await r.arrayBuffer());
     res.setHeader('Content-Type', r.headers.get('content-type') || 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-TTS-Engine', 'translate');
     return res.send(buf);
   } catch (err) {
     console.error('[tts] فشل:', err.message);
