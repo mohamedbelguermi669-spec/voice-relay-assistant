@@ -21,6 +21,7 @@ const KEYS = {
   history: 'sami.history',
   prefs: 'sami.prefs',
   lang: 'sami.lang',
+  boardNames: 'sami.boardNames',
 };
 
 const HISTORY_LIMIT = 10;
@@ -48,6 +49,8 @@ const aiState = $('aiState');
 const clearChatBtn = $('clearChatBtn');
 const relayGrid = $('relayGrid');
 const relaySummary = $('relaySummary');
+const boardsList = $('boardsList');
+const boardsSummary = $('boardsSummary');
 const espDot = $('espDot');
 const espText = $('espText');
 const boardSelect = $('boardSelect');
@@ -86,6 +89,33 @@ function baseHint() {
     ? t('اضغط على الميكروفون وقل أمرك', 'Tap the microphone and say your command')
     : t('الصوت غير مدعوم هنا — استخدم الأزرار', 'Voice is not supported here — use the buttons');
 }
+
+// أسماء مخصصة للوحات ESP32 (تُحفظ على الهاتف فقط)
+function loadBoardNames() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KEYS.boardNames) || '{}');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [id, name] of Object.entries(parsed)) {
+      const clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+      if (id && clean) out[id] = clean;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveBoardNames() {
+  try {
+    localStorage.setItem(KEYS.boardNames, JSON.stringify(boardNames));
+  } catch {
+    // تجاهل
+  }
+}
+
+let boardNames = loadBoardNames();
+const boardDisplayName = (id) => boardNames[id] || id;
 
 // ============================================================
 // الحالة العامة
@@ -397,11 +427,12 @@ function applyServerState(msg) {
 
   if (devices) {
     state.devices = devices;
-    const ids = [...new Set([...known, ...Object.keys(devices), ...online, state.board])]
-      .filter(Boolean)
-      .sort();
+    const ids = [...new Set([...known, ...Object.keys(devices), ...online])].filter(Boolean).sort();
+    if (ids.length && !ids.includes(state.board)) {
+      state.board = ids[0];
+      localStorage.setItem(KEYS.board, state.board);
+    }
     state.boards = ids;
-    if (!ids.includes(state.board)) state.board = ids[0] || 'esp32-1';
   }
 
   const current = devices ? devices[state.board] : null;
@@ -414,6 +445,7 @@ function applyServerState(msg) {
   state.esp32Online = online.includes(state.board);
   updateRelayCards();
   renderBoardSelect();
+  renderBoards();
   updateEspUI(current?.updatedAt || msg.updatedAt);
 }
 
@@ -487,10 +519,115 @@ function renderBoardSelect() {
     const opt = document.createElement('option');
     opt.value = id;
     const online = state.onlineDevices.includes(id);
-    opt.textContent = `${id} — ${online ? t('متصل', 'connected') : t('غير متصل', 'offline')}`;
+    opt.textContent = `${boardDisplayName(id)} — ${online ? t('متصل', 'connected') : t('غير متصل', 'offline')}`;
     boardSelect.appendChild(opt);
   }
   boardSelect.value = state.board;
+}
+
+function updateWifiBoardName() {
+  const el = document.getElementById('wifiBoardName');
+  if (el) el.textContent = boardDisplayName(state.board);
+}
+
+// اختيار لوحة ESP32 وتحديث الريليه والأزرار
+function selectBoard(id) {
+  const next = id || 'esp32-1';
+  state.board = next;
+  localStorage.setItem(KEYS.board, next);
+  const current = state.devices[next];
+  if (current && Array.isArray(current.relays)) {
+    state.relays = current.relays.slice(0, RELAYS.length).map(Boolean);
+  } else {
+    state.relays = RELAYS.map(() => false);
+  }
+  state.esp32Online = state.onlineDevices.includes(next);
+  updateRelayCards();
+  renderBoardSelect();
+  renderBoards();
+  updateWifiBoardName();
+  updateEspUI(current?.updatedAt || null);
+  if (ws && ws.readyState === WebSocket.OPEN) safeSend({ type: 'get', board: next });
+}
+
+// لوحة ESP32 على الصفحة: تعرض كل اللوحات المتاحة مع إمكانية تسميتها
+function renderBoards() {
+  if (!boardsList) return;
+  const ids = state.boards.length ? state.boards : [state.board];
+  const onlineCount = ids.filter((id) => state.onlineDevices.includes(id)).length;
+  if (boardsSummary) {
+    boardsSummary.textContent = t(`${onlineCount} من ${ids.length} متصلة`, `${onlineCount} of ${ids.length} online`);
+  }
+  boardsList.innerHTML = '';
+  if (!state.boards.length) {
+    const empty = document.createElement('div');
+    empty.className = 'board-empty glass';
+    empty.textContent = t('لا توجد لوحات ESP32 متصلة بعد', 'No ESP32 boards connected yet');
+    boardsList.appendChild(empty);
+    return;
+  }
+  for (const id of ids) {
+    const online = state.onlineDevices.includes(id);
+    const active = id === state.board;
+    const row = document.createElement('div');
+    row.className = `board-item glass${active ? ' active' : ''}`;
+    row.dataset.board = id;
+
+    const dot = document.createElement('span');
+    dot.className = `dot ${online ? 'online' : 'offline'}`;
+
+    const main = document.createElement('div');
+    main.className = 'board-main';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'board-name-input';
+    input.maxLength = 30;
+    input.dir = 'auto';
+    input.value = boardDisplayName(id);
+    input.setAttribute('aria-label', t('اسم اللوحة', 'Board name'));
+    input.title = t(`اسم مخصص للوحة ${id}`, `Custom name for board ${id}`);
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') input.blur();
+      if (event.key === 'Escape') {
+        input.value = boardDisplayName(id);
+        input.blur();
+      }
+    });
+    const commitName = () => {
+      const clean = input.value.replace(/\s+/g, ' ').trim().slice(0, 30);
+      const nextName = !clean || clean === id ? '' : clean;
+      if ((boardNames[id] || '') === nextName) {
+        input.value = boardDisplayName(id);
+        return;
+      }
+      if (nextName) boardNames[id] = nextName;
+      else delete boardNames[id];
+      saveBoardNames();
+      input.value = boardDisplayName(id);
+      renderBoardSelect();
+      updateWifiBoardName();
+      toast(t('تم حفظ اسم اللوحة', 'Board name saved'));
+    };
+    input.addEventListener('change', commitName);
+    input.addEventListener('blur', commitName);
+
+    const idLabel = document.createElement('span');
+    idLabel.className = 'board-id';
+    idLabel.textContent = id;
+    main.append(input, idLabel);
+
+    const pick = document.createElement('button');
+    pick.type = 'button';
+    pick.className = 'board-pick';
+    pick.textContent = active ? t('محددة', 'Selected') : t('اختيار', 'Select');
+    pick.setAttribute('aria-pressed', String(active));
+    pick.addEventListener('click', () => {
+      if (id !== state.board) selectBoard(id);
+    });
+
+    row.append(dot, main, pick);
+    boardsList.appendChild(row);
+  }
 }
 
 let lastEspUpdate = null;
@@ -1040,19 +1177,7 @@ function quickCommand(kind) {
 // اختيار لوحة ESP32 (كل لوحة لها حالة مستقلة)
 // ============================================================
 if (boardSelect) {
-  boardSelect.addEventListener('change', () => {
-    state.board = boardSelect.value || 'esp32-1';
-    localStorage.setItem(KEYS.board, state.board);
-    const current = state.devices[state.board];
-    if (current && Array.isArray(current.relays)) {
-      state.relays = current.relays.slice(0, RELAYS.length).map(Boolean);
-    }
-    state.esp32Online = state.onlineDevices.includes(state.board);
-    updateRelayCards();
-    renderBoardSelect();
-    updateEspUI(current?.updatedAt || null);
-    safeSend({ type: 'get', board: state.board });
-  });
+  boardSelect.addEventListener('change', () => selectBoard(boardSelect.value));
 }
 
 // ============================================================
@@ -1253,8 +1378,7 @@ function openWifiModal() {
   wifiSsidInput.value = '';
   wifiPassInput.value = '';
   showWifiStatus('', true);
-  const boardEl = document.getElementById('wifiBoardName');
-  if (boardEl) boardEl.textContent = state.board;
+  updateWifiBoardName();
   openModal(wifiModal);
 }
 
@@ -1333,6 +1457,11 @@ const UI_EN = {
   'رمز الدخول (TOKEN)': 'Access token (TOKEN)',
   'اتركه فارغاً إذا لم تضبط TOKEN': 'Leave empty if TOKEN is not set',
   'حفظ وإعادة الاتصال': 'Save and reconnect',
+  'لوحات ESP32': 'ESP32 boards',
+  'لا توجد لوحات ESP32 متصلة بعد': 'No ESP32 boards connected yet',
+  'اسم اللوحة': 'Board name',
+  'اختيار': 'Select',
+  'محددة': 'Selected',
 };
 const UI_AR = Object.fromEntries(Object.entries(UI_EN).map(([ar, en]) => [en, ar]));
 
@@ -1372,9 +1501,10 @@ function applyLanguage() {
   }
   if (wifiDesc && DESC_AR.wifi) {
     wifiDesc.innerHTML = isEn()
-      ? `The new network is sent to board <strong id="wifiBoardName">${state.board}</strong> over an encrypted connection. It is saved on the board flash only and not stored on the server. Use a 2.4GHz network.`
+      ? 'The new network is sent to board <strong id="wifiBoardName"></strong> over an encrypted connection. It is saved on the board flash only and not stored on the server. Use a 2.4GHz network.'
       : DESC_AR.wifi;
   }
+  updateWifiBoardName();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const nodes = [];
   while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -1389,6 +1519,8 @@ function applyLanguage() {
   if (langSelect) langSelect.value = lang;
   buildRelayCards();
   renderBoardSelect();
+  renderBoards();
+  updateWifiBoardName();
   updateEspUI(lastEspUpdate);
   setConnStatus(state.wsStatus);
   updateMicHint();
@@ -1450,8 +1582,13 @@ function setupOnlineOffline() {
 function boot() {
   consumeTokenFromUrl();
 
+  // زر الإعدادات في الجانب الأيسر من الترويسة
+  const topbarEl = document.querySelector('.topbar');
+  if (topbarEl && settingsBtn) topbarEl.appendChild(settingsBtn);
+
   buildRelayCards();
   renderBoardSelect();
+  renderBoards();
   restoreBubble();
   renderPrefs();
 

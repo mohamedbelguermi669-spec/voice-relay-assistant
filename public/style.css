@@ -192,6 +192,48 @@ p {
   flex: none;
 }
 
+/* زر الإعدادات يبقى على الجانب الأيسر في اللغتين */
+html[dir='ltr'] #settingsBtn {
+  order: -1;
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    gap: 6px;
+  }
+
+  .top-actions {
+    gap: 5px;
+  }
+
+  .top-actions .icon-btn {
+    width: 35px;
+    height: 35px;
+    border-radius: 12px;
+  }
+
+  #settingsBtn {
+    width: 35px;
+    height: 35px;
+    border-radius: 12px;
+  }
+
+  .conn {
+    padding: 7px 9px;
+    font-size: 11px;
+    gap: 5px;
+  }
+
+  .brand-icon {
+    width: 38px;
+    height: 38px;
+  }
+
+  .brand-text h1 {
+    font-size: 17px;
+  }
+}
+
 .icon-btn {
   width: 38px;
   height: 38px;
@@ -508,6 +550,99 @@ p {
   color: #ffb9c0;
   background: rgba(255, 77, 94, 0.09);
   border-color: rgba(255, 77, 94, 0.25);
+}
+
+/* ================== لوحات ESP32 ================== */
+.boards-section {
+  margin-top: 22px;
+}
+
+.boards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.board-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 16px;
+}
+
+.board-item.active {
+  border-color: rgba(79, 140, 255, 0.45);
+  background: linear-gradient(150deg, rgba(79, 140, 255, 0.16), rgba(255, 255, 255, 0.035));
+}
+
+.board-item .dot {
+  flex: none;
+}
+
+.board-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.board-name-input {
+  width: 100%;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9px;
+  color: #f2f5ff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 5px 8px;
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.board-name-input:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.board-id {
+  font-size: 11px;
+  color: var(--muted);
+  direction: ltr;
+  text-align: start;
+}
+
+.board-pick {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cfe0ff;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.board-pick:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.board-item.active .board-pick {
+  color: #b8ffdb;
+  border-color: rgba(34, 224, 122, 0.35);
+  background: rgba(34, 224, 122, 0.12);
+}
+
+.board-empty {
+  padding: 12px 14px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: center;
 }
 
 /* ================== الريليهات ================== */
