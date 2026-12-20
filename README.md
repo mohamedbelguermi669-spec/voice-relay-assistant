@@ -288,18 +288,31 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 | مضخم I2S مثل MAX98357A + سماعة 4–8 أوم | تشغيل الرد الصوتي |
 | 5V لتغذية المضخم ووحدة الريليه (GND مشترك) | الطاقة |
 
-### التوصيلات
+### التوصيلات — كلها على جهة واحدة من ESP32
 
-| INMP441 | ESP32 | | MAX98357A | ESP32 |
-| --- | --- | --- | --- | --- |
-| VDD | 3V3 | | VIN | 5V |
-| GND | GND | | GND | GND |
-| L/R | GND (القناة اليسرى) | | BCLK | GPIO27 |
-| SCK | GPIO14 | | LRC | GPIO33 |
-| WS | GPIO15 | | DIN | GPIO22 |
-| SD | GPIO32 | | | |
+كل الأطراف على **الجهة اليسرى** من لوحة ESP32 ذات 38 دبوساً (3V3، GPIOs، GND، VIN). لا تحتاج أسلاكاً على الجهة اليمنى:
 
-وحدة الريليه تبقى على GPIO26 كما هي. انزع الكهرباء قبل التوصيل.
+| ESP32 (الجهة اليسرى) | القطعة والطرف |
+| --- | --- |
+| 3V3 | INMP441: VDD |
+| GND | INMP441: GND و L/R (القناة اليسرى) |
+| GPIO14 | INMP441: SCK |
+| GPIO32 | INMP441: WS |
+| GPIO33 | INMP441: SD |
+| 5V (VIN) | MAX98357A: VIN |
+| GND | MAX98357A: GND |
+| GPIO27 | MAX98357A: BCLK |
+| GPIO25 | MAX98357A: LRC |
+| GPIO13 | MAX98357A: DIN |
+| 5V (VIN) | وحدة الريليه: VCC |
+| GND | وحدة الريليه: GND |
+| GPIO26 | وحدة الريليه: IN1 |
+
+ترتيب الجهة اليسرى من الأعلى إلى الأسفل في لوحة ESP32 DevKitC ذات 38 دبوساً: 3V3، EN، VP، VN، GPIO34، GPIO35، **GPIO32**، **GPIO33**، **GPIO25**، **GPIO26**، **GPIO27**، **GPIO14**، GPIO12، **GPIO13**، **GND**، **VIN (5V)**.
+
+ملاحظة: في بعض لوحات 30 دبوساً يوجد 3V3 على الجهة اليمنى فقط. في هذه الحالة وصّل VDD للميكروفون من 3V3 فقط، وبقية الأطراف تبقى على اليسرى.
+
+انزع الكهرباء قبل التوصيل.
 
 ### كيف يعمل
 
@@ -315,11 +328,11 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 
 ```cpp
 #define MIC_SCK 14
-#define MIC_WS 15
-#define MIC_SD 32
+#define MIC_WS 32
+#define MIC_SD 33
 #define AMP_BCLK 27
-#define AMP_LRC 33
-#define AMP_DIN 22
+#define AMP_LRC 25
+#define AMP_DIN 13
 #define MIC_GAIN 16          // ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش
 #define VOICE_LANG "ar"      // "ar" أو "en"
 ```
