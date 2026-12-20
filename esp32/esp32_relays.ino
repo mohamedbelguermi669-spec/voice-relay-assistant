@@ -20,10 +20,10 @@
  *      مضخم MAX98357A وسماعة. الريليه يُطبّق عبر WebSocket كالمعتاد.
  *
  *  التوصيلات (عدّلها من قسم الإعدادات إن اختلفت):
- *    كل الأطراف على الجهة اليسرى من لوحة ESP32 (38 دبوساً) — لا حاجة لأسلاك على الجهة اليمنى:
- *    INMP441 (ميكروفون I2S):  VDD→3V3  GND→GND  L/R→GND  SCK→GPIO14  WS→GPIO32  SD→GPIO33
- *    MAX98357A (مضخم I2S):    VIN→5V   GND→GND  BCLK→GPIO27  LRC→GPIO25  DIN→GPIO13
- *    وحدة الريليه: أطراف الإشارة GPIO26 كما في السابق (مع تغذية 5V وGND مشترك).
+ *    كل الأطراف على الجهة اليمنى من لوحة ESP32 (38 دبوساً) — لا حاجة لأسلاك على الجهة اليسرى:
+ *    INMP441 (ميكروفون I2S):  VDD→3V3  GND→GND  L/R→GND  SCK→GPIO18  WS→GPIO19  SD→GPIO21
+ *    MAX98357A (مضخم I2S):    VIN→5V   GND→GND  BCLK→GPIO23  LRC→GPIO22  DIN→GPIO17
+ *    وحدة الريليه: IN1→GPIO4 (مع تغذية 5V وGND مشترك).
  *    ملاحظة: L/R في INMP441 يجب أن يكون على GND (القناة اليسرى).
  *
  *  كيف يعمل التحكم بالريليه (كما في السابق):
@@ -84,7 +84,7 @@
 // 3) إعدادات الريليهات — عدّل هنا
 // ============================================================
 #define RELAY_COUNT 1
-const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
+const uint8_t RELAY_PINS[RELAY_COUNT] = {4};
 #define RELAY_ACTIVE_LOW false   // true إذا كانت وحدتك تعمل بمستوى منخفض (LOW = تشغيل)
 
 #define PING_INTERVAL_MS 60000UL // نبضة إبقاء السيرفر مستيقظاً كل 60 ثانية
@@ -95,13 +95,13 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 // ============================================================
 // 4) إعدادات الصوت — الميكروفون والمضخم والكشف عن الكلام
 // ============================================================
-// كل المنافذ على الجهة اليسرى من لوحة ESP32 (38 دبوساً) لتسهيل التوصيل
-#define MIC_SCK 14               // INMP441 SCK
-#define MIC_WS 32                // INMP441 WS
-#define MIC_SD 33                // INMP441 SD
-#define AMP_BCLK 27              // MAX98357A BCLK
-#define AMP_LRC 25               // MAX98357A LRC
-#define AMP_DIN 13               // MAX98357A DIN
+// كل المنافذ على الجهة اليمنى من لوحة ESP32 (38 دبوساً) لتسهيل التوصيل
+#define MIC_SCK 18               // INMP441 SCK
+#define MIC_WS 19                // INMP441 WS
+#define MIC_SD 21                // INMP441 SD
+#define AMP_BCLK 23              // MAX98357A BCLK
+#define AMP_LRC 22               // MAX98357A LRC
+#define AMP_DIN 17               // MAX98357A DIN
 #define MIC_SAMPLE_RATE 16000    // تردد التسجيل المرسل للسيرفر
 #define AMP_SAMPLE_RATE 24000    // تردد صوت الرد القادم من السيرفر (PCM 24kHz)
 #define MIC_GAIN 16              // تضخيم الميكروفون (ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش)

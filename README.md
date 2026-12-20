@@ -207,12 +207,12 @@ http://localhost:3000
 #define SERVER_TOKEN "نفس_رمز_TOKEN_في_Render"
 #define DEVICE_ID "auto"      // "auto" = معرّف فريد تلقائي من MAC لكل لوحة، أو اسم ثابت مثل "esp32-1"
 
-const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
+const uint8_t RELAY_PINS[RELAY_COUNT] = {4};
 #define RELAY_ACTIVE_LOW false
 ```
 
 - لا تكتب اسم شبكة الواي فاي ولا كلمة مرورها في الكود. تُضبط من الهاتف (انظر الأسفل).
-- الدبوس 26 هو الافتراضي ويمكن تغييره.
+- الدبوس 4 هو الافتراضي ويمكن تغييره.
 - إذا كانت وحدة الريليه تعمل بـ LOW (شائعة في الوحدات الصينية) اجعل `RELAY_ACTIVE_LOW true`.
 - ESP32 يدعم 2.4GHz فقط في الواي فاي.
 - مع `DEVICE_ID "auto"` يعمل نفس الكود على عدة لوحات دون تعديل. لكل لوحة شبكة إعداد باسم مختلف: `RelaySetup-esp32-a1b2c3` وهكذا.
@@ -290,27 +290,27 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 
 ### التوصيلات — كلها على جهة واحدة من ESP32
 
-كل الأطراف على **الجهة اليسرى** من لوحة ESP32 ذات 38 دبوساً (3V3، GPIOs، GND، VIN). لا تحتاج أسلاكاً على الجهة اليمنى:
+كل الأطراف على **الجهة اليمنى** من لوحة ESP32 ذات 38 دبوساً (5V، GND، 3V3، GPIOs). لا تحتاج أسلاكاً على الجهة اليسرى:
 
-| ESP32 (الجهة اليسرى) | القطعة والطرف |
+| ESP32 (الجهة اليمنى) | القطعة والطرف |
 | --- | --- |
 | 3V3 | INMP441: VDD |
 | GND | INMP441: GND و L/R (القناة اليسرى) |
-| GPIO14 | INMP441: SCK |
-| GPIO32 | INMP441: WS |
-| GPIO33 | INMP441: SD |
-| 5V (VIN) | MAX98357A: VIN |
+| GPIO18 | INMP441: SCK |
+| GPIO19 | INMP441: WS |
+| GPIO21 | INMP441: SD |
+| 5V | MAX98357A: VIN |
 | GND | MAX98357A: GND |
-| GPIO27 | MAX98357A: BCLK |
-| GPIO25 | MAX98357A: LRC |
-| GPIO13 | MAX98357A: DIN |
-| 5V (VIN) | وحدة الريليه: VCC |
+| GPIO23 | MAX98357A: BCLK |
+| GPIO22 | MAX98357A: LRC |
+| GPIO17 | MAX98357A: DIN |
+| 5V | وحدة الريليه: VCC |
 | GND | وحدة الريليه: GND |
-| GPIO26 | وحدة الريليه: IN1 |
+| GPIO4 | وحدة الريليه: IN1 |
 
-ترتيب الجهة اليسرى من الأعلى إلى الأسفل في لوحة ESP32 DevKitC ذات 38 دبوساً: 3V3، EN، VP، VN، GPIO34، GPIO35، **GPIO32**، **GPIO33**، **GPIO25**، **GPIO26**، **GPIO27**، **GPIO14**، GPIO12، **GPIO13**، **GND**، **VIN (5V)**.
+ترتيب الجهة اليمنى من الأعلى إلى الأسفل في لوحة ESP32 DevKitC ذات 38 دبوساً: **GPIO23**، **GPIO22**، TX0، RX0، **GPIO21**، **GPIO19**، **GPIO18**، GPIO5، **GPIO17**، GPIO16، **GPIO4**، GPIO0، GPIO2، GPIO15، GPIO8، GPIO7، GPIO6، GPIO9، GPIO10، GPIO11، **5V**، **GND**، **3V3**.
 
-ملاحظة: في بعض لوحات 30 دبوساً يوجد 3V3 على الجهة اليمنى فقط. في هذه الحالة وصّل VDD للميكروفون من 3V3 فقط، وبقية الأطراف تبقى على اليسرى.
+ملاحظة: بعض اللوحات الصغيرة ذات 30 دبوساً لا تحتوي 3V3 على الجهة اليمنى. في هذه الحالة وصّل VDD للميكروفون من 3V3 على الجهة اليسرى، وبقية الأطراف تبقى على اليمنى.
 
 انزع الكهرباء قبل التوصيل.
 
@@ -327,12 +327,12 @@ const uint8_t RELAY_PINS[RELAY_COUNT] = {26};
 ### إعدادات الصوت في أعلى الكود
 
 ```cpp
-#define MIC_SCK 14
-#define MIC_WS 32
-#define MIC_SD 33
-#define AMP_BCLK 27
-#define AMP_LRC 25
-#define AMP_DIN 13
+#define MIC_SCK 18
+#define MIC_WS 19
+#define MIC_SD 21
+#define AMP_BCLK 23
+#define AMP_LRC 22
+#define AMP_DIN 17
 #define MIC_GAIN 16          // ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش
 #define VOICE_LANG "ar"      // "ar" أو "en"
 ```
