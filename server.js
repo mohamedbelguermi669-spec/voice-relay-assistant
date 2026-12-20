@@ -861,19 +861,17 @@ app.delete('/api/history', requireAuth, (req, res) => {
 });
 
 // ---------- المساعد الذكي ----------
-app.post('/api/ai', requireAuth, async (req, res) => {
-  const text = String(req.body?.text ?? '').trim().slice(0, 500);
-  if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
-
+// يُستخدم من الهاتف (/api/ai) ومن الجهاز الصوتي المستقل (/ws/esp32 رسائل voice)
+async function runAssistant({ text, history: historyIn, labels: rawLabels, board: rawBoard, lang: rawLang, clientPrefs: rawPrefs }) {
   // السيرفر هو المرجع: يستخدم آخر رسائله المحفوظة، وإن لم توجد بعد يستخدم ما أرسله الهاتف
   const storedHistory = sanitizeHistory(listHistory(), AI_HISTORY_LIMIT);
-  const history = storedHistory.length ? storedHistory : sanitizeHistory(req.body?.history, AI_HISTORY_LIMIT);
-  const labels = sanitizeLabels(req.body?.labels);
-  const board = sanitizeDevice(req.body?.board);
-  const lang = req.body?.lang === 'en' ? 'en' : 'ar';
+  const history = storedHistory.length ? storedHistory : sanitizeHistory(historyIn, AI_HISTORY_LIMIT);
+  const labels = sanitizeLabels(rawLabels);
+  const board = sanitizeDevice(rawBoard);
+  const lang = rawLang === 'en' ? 'en' : 'ar';
 
   // دمج تفضيلات الهاتف مع تفضيلات السيرفر حتى لا يضيع شيء
-  const clientPrefs = sanitizePrefTexts(req.body?.preferences);
+  const clientPrefs = sanitizePrefTexts(rawPrefs);
   const existing = new Set(listPreferences().map((item) => item.text));
   for (const p of clientPrefs) {
     if (!existing.has(p)) {
@@ -890,7 +888,7 @@ app.post('/api/ai', requireAuth, async (req, res) => {
     if (city) {
       const reply = await fetchWeather(city, lang);
       recordExchange(text, reply);
-      return res.json({ ok: true, source: 'weather', action: { type: 'none' }, actions: [], reply, addedPreferences: [], removedPreferences: [] });
+      return { status: 200, body: { ok: true, source: 'weather', action: { type: 'none' }, actions: [], reply, addedPreferences: [], removedPreferences: [] } };
     }
   }
 
@@ -901,23 +899,43 @@ app.post('/api/ai', requireAuth, async (req, res) => {
         ? await askGemini({ text, history, labels, prefs, board, lang })
         : localFallback({ text, labels, board, lang });
     recordExchange(text, result?.reply);
-    return res.json({ ok: true, ...result });
+    return { status: 200, body: { ok: true, ...result } };
   } catch (err) {
     if (err?.errorType === 'insufficient_quota') {
       // لا نعيد المحاولة: الرصيد أو حد الإنفاق يحتاج تدخل الإنسان
       console.error(`[ai] رصيد RouterPlus غير كافٍ (request-id: ${err.requestId || '—'}):`, err.message);
-      return res.status(402).json({
-        ok: false,
-        code: 'insufficient_quota',
-        error: 'رصيد RouterPlus غير كافٍ. أضف رصيداً من https://app.routerplus.com/console/billing ثم أعد المحاولة.',
-      });
+      return {
+        status: 402,
+        body: {
+          ok: false,
+          code: 'insufficient_quota',
+          error: 'رصيد RouterPlus غير كافٍ. أضف رصيداً من https://app.routerplus.com/console/billing ثم أعد المحاولة.',
+        },
+      };
     }
     console.error('[ai] فشل طلب الذكاء الاصطناعي:', err.message);
-    return res.status(502).json({
-      ok: false,
-      error: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. تحقق من مفتاح ROUTERPLUS_API_KEY أو GEMINI_API_KEY أو حاول مرة أخرى.',
-    });
+    return {
+      status: 502,
+      body: {
+        ok: false,
+        error: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. تحقق من مفتاح ROUTERPLUS_API_KEY أو GEMINI_API_KEY أو حاول مرة أخرى.',
+      },
+    };
   }
+}
+
+app.post('/api/ai', requireAuth, async (req, res) => {
+  const text = String(req.body?.text ?? '').trim().slice(0, 500);
+  if (!text) return res.status(400).json({ ok: false, error: 'النص مطلوب' });
+  const out = await runAssistant({
+    text,
+    history: req.body?.history,
+    labels: req.body?.labels,
+    board: req.body?.board,
+    lang: req.body?.lang,
+    clientPrefs: req.body?.preferences,
+  });
+  return res.status(out.status).json(out.body);
 });
 
 // ---------- مساعد: Microsoft Edge TTS (مجاني) ----------
@@ -950,6 +968,108 @@ async function synthesizeEdgeTTS(text, pitch, rate, lang = 'ar') {
     // تجاهل
   }
   return buf;
+}
+
+// ---------- TTS للجهاز الصوتي المستقل: صوت PCM خام 24kHz 16-bit mono ----------
+// الجهاز (ESP32 + MAX98357A) يشغل PCM مباشرة بلا فك ترميز MP3.
+const ttsPcmCache = new Map();
+const TTS_PCM_SAMPLE_RATE = 24000;
+const TTS_PCM_CACHE_MAX = 80;
+
+// يجلب MP3 من أول محرّك متاح: Google Cloud TTS ثم Edge TTS ثم Google Translate
+async function fetchTtsMp3(text, pitch, rate, lang) {
+  const googleKey = String(process.env.GOOGLE_TTS_API_KEY || '').trim();
+  if (googleKey) {
+    try {
+      const body = {
+        input: { text },
+        voice: { languageCode: lang === 'en' ? 'en-US' : 'ar-XA' },
+        audioConfig: {
+          audioEncoding: 'MP3',
+          speakingRate: Math.min(4, Math.max(0.25, rate)),
+          pitch: Math.min(20, Math.max(-20, (pitch - 1) * 12)),
+        },
+      };
+      const r = await fetch(
+        `https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(googleKey)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(20000),
+        },
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
+      const audio = Buffer.from(String(data?.audioContent || ''), 'base64');
+      if (!audio.length) throw new Error('empty audio');
+      return { buf: audio, engine: 'google' };
+    } catch (err) {
+      console.error('[tts:pcm:google] فشل:', err.message);
+    }
+  }
+  try {
+    const buf = await synthesizeEdgeTTS(text, pitch, rate, lang);
+    return { buf, engine: 'edge' };
+  } catch (err) {
+    console.error('[tts:pcm:edge] فشل:', err.message);
+  }
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${lang}&client=tw-ob&q=${encodeURIComponent(text)}`;
+  const r = await fetch(url, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      Referer: 'https://translate.google.com/',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (!buf.length) throw new Error('empty audio');
+  return { buf, engine: 'translate' };
+}
+
+// يفك ترميز MP3 ويحوّله إلى PCM خام: 16-bit LE mono بتردد 24000Hz
+async function decodeMp3ToPcm24(mp3) {
+  const { MPEGDecoder } = await import('mpg123-decoder');
+  const decoder = new MPEGDecoder();
+  await decoder.ready;
+  try {
+    const { channelData, samplesDecoded, sampleRate } = decoder.decode(new Uint8Array(mp3));
+    if (!samplesDecoded || !channelData?.length) throw new Error('empty decode');
+    const channels = channelData.length;
+    const mono = new Float32Array(samplesDecoded);
+    for (const data of channelData) {
+      for (let i = 0; i < samplesDecoded; i++) mono[i] += data[i] / channels;
+    }
+    let samples = mono;
+    if (sampleRate && sampleRate !== TTS_PCM_SAMPLE_RATE) {
+      const ratio = sampleRate / TTS_PCM_SAMPLE_RATE;
+      const outLen = Math.max(1, Math.floor(samplesDecoded / ratio));
+      const res = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * ratio;
+        const i0 = Math.floor(pos);
+        const frac = pos - i0;
+        const a = mono[i0] ?? 0;
+        const b = mono[i0 + 1] ?? a;
+        res[i] = a + (b - a) * frac;
+      }
+      samples = res;
+    }
+    const pcm = Buffer.alloc(samples.length * 2);
+    for (let i = 0; i < samples.length; i++) {
+      const v = Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767)));
+      pcm.writeInt16LE(v, i * 2);
+    }
+    return pcm;
+  } finally {
+    try {
+      decoder.free();
+    } catch {
+      // تجاهل
+    }
+  }
 }
 
 // تشخيص الصوت: يفحص محرّكي النطق بنص قصير ثابت (بدون نص من المستخدم)
@@ -995,6 +1115,32 @@ app.get('/api/tts', requireAuth, async (req, res) => {
   const pitch = Number.parseFloat(req.query.pitch) || 1;
   const rate = Number.parseFloat(req.query.rate) || 1;
   const lang = req.query.lang === 'en' ? 'en' : 'ar';
+
+  // صوت خام للجهاز الصوتي المستقل: format=pcm → PCM 16-bit mono 24kHz
+  if (req.query.format === 'pcm') {
+    const pcmKey = `pcm|${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
+    const cachedPcm = ttsPcmCache.get(pcmKey);
+    let pcm = cachedPcm;
+    let engine = 'cache';
+    if (!pcm) {
+      try {
+        const { buf, engine: used } = await fetchTtsMp3(text, pitch, rate, lang);
+        pcm = await decodeMp3ToPcm24(buf);
+        engine = used;
+      } catch (err) {
+        console.error('[tts:pcm] فشل:', err.message);
+        return res.status(502).json({ ok: false, error: 'تعذر توليد الصوت' });
+      }
+      if (ttsPcmCache.size >= TTS_PCM_CACHE_MAX) ttsPcmCache.delete(ttsPcmCache.keys().next().value);
+      ttsPcmCache.set(pcmKey, pcm);
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-TTS-Engine', engine);
+    res.setHeader('X-Sample-Rate', String(TTS_PCM_SAMPLE_RATE));
+    res.setHeader('X-Format', 's16le-mono');
+    return res.send(pcm);
+  }
 
   const cacheKey = `${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
   const cached = ttsCache.get(cacheKey);
@@ -1075,6 +1221,140 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     return res.status(502).json({ ok: false, error: 'تعذر توليد الصوت' });
   }
 });
+
+// ============================================================
+// الجهاز الصوتي المستقل: التعرف على الكلام (Gemini) + تنفيذ الأمر
+// ============================================================
+// كلمة التنبيه «سينكو» في بداية الجملة أو وحدها (بعد تطبيع النص العربي)
+const VOICE_WAKE_RE = /(?:^|\s)(?:يا\s+|هي\s+|هيي\s+)?(?:سين\s*كو?|سن\s*كو?|سين\s*قو?|سن\s*قو?|صن\s*كو?|سين\s*ك|sinko?|senko?|seenko?|synko?|sinku?)(?=\s|$)/i;
+const VOICE_MAX_PCM_BYTES = 6 * 16000 * 2; // 6 ثوانٍ كحد أقصى للتسجيل
+
+function pcmToWav(pcm, sampleRate = 16000) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+// تحويل الكلام في ملف WAV إلى نص عبر Gemini
+async function transcribeAudio(wav) {
+  if (!GEMINI_API_KEY) throw new Error('مفتاح GEMINI_API_KEY غير مضبوط');
+  const body = {
+    contents: [
+      {
+        parts: [
+          { inline_data: { mime_type: 'audio/wav', data: wav.toString('base64') } },
+          {
+            text: 'انسخ الكلام المفهوم في هذا التسجيل الصوتي حرفياً كما قيل (عربية أو إنجليزية). إذا سمعت كلمة التنبيه فاكتبها «سينكو». أعد النص فقط بدون شرح أو علامات اقتباس. إذا لم يوجد كلام مفهوم أعد كلمة: فراغ',
+          },
+        ],
+      },
+    ],
+    generationConfig: { temperature: 0, maxOutputTokens: 200 },
+  };
+  const response = await fetch(GEMINI_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(45000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`Gemini: ${data?.error?.message || `HTTP ${response.status}`}`);
+  const parts = (data?.candidates?.[0]?.content?.parts || []).filter((p) => p && !p.thought);
+  let text = parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^["'«»\s]+|["'«»\s]+$/g, '');
+  if (/^(?:فراغ|\(فراغ\)|لا يوجد|none|empty)$/i.test(text)) return '';
+  return text.slice(0, 300);
+}
+
+// إرجاع { command } إذا وُجدت كلمة التنبيه، command فارغة إن قيلت وحدها
+function splitVoiceWake(raw) {
+  const norm = normalizeArabic(raw);
+  const m = norm.match(VOICE_WAKE_RE);
+  if (!m) return null;
+  const before = norm.slice(0, m.index);
+  const after = norm.slice(m.index + m[0].length);
+  return { command: `${before} ${after}`.replace(/\s+/g, ' ').trim() };
+}
+
+// تنفيذ أوامر الريليه على اللوحة التي أرسلت الصوت (نفس مسار أوامر الهاتف)
+function applyBoardActions(actions, board) {
+  let changed = false;
+  for (const action of actions || []) {
+    if (!action || !action.type) continue;
+    if (action.type === 'set') {
+      const relay = clampRelay(action.relay);
+      if (!relay) continue;
+      const state = Boolean(action.state);
+      setRelay(relay, state, board);
+      sendToBoards({ type: 'set', relay, state }, board);
+      changed = true;
+    } else if (action.type === 'toggle') {
+      const relay = clampRelay(action.relay);
+      if (!relay) continue;
+      const state = toggleRelay(relay, board);
+      sendToBoards({ type: 'set', relay, state }, board);
+      changed = true;
+    } else if (action.type === 'all') {
+      const state = Boolean(action.state);
+      setAll(state, board);
+      sendToBoards({ type: 'all', state }, board);
+      changed = true;
+    }
+  }
+  if (changed) broadcastState();
+}
+
+async function handleVoiceUtterance(wav, { device, armed, lang }) {
+  let heard = '';
+  try {
+    heard = await transcribeAudio(wav);
+  } catch (err) {
+    console.warn('[voice] فشل التعرف على الصوت:', err.message);
+    return { ok: false, error: 'تعذر التعرف على الصوت الآن' };
+  }
+  if (!heard) return { ok: true, ignored: true, heard: '' };
+
+  const parsed = splitVoiceWake(heard);
+  let command = '';
+  if (parsed) command = parsed.command;
+  else if (armed) command = heard.trim();
+  else return { ok: true, ignored: true, heard };
+
+  if (!command) {
+    // كلمة التنبيه وحدها: الجهاز ينتظر الأمر التالي دون إعادة كلمة التنبيه
+    return {
+      ok: true,
+      armed: true,
+      heard,
+      reply: lang === 'en' ? 'Yes? Go ahead.' : 'نعم؟ تفضّل بالأمر.',
+    };
+  }
+
+  const out = await runAssistant({ text: command, board: device, lang });
+  if (out.status !== 200 || !out.body?.ok) {
+    return { ok: false, heard, command, error: out.body?.error || 'تعذر تنفيذ الأمر' };
+  }
+  const actions = Array.isArray(out.body.actions) ? out.body.actions : out.body.action ? [out.body.action] : [];
+  applyBoardActions(actions, device);
+  return { ok: true, heard, command, reply: out.body.reply || '', actions, armed: false };
+}
 
 app.use('/api', (req, res) => {
   res.status(404).json({ ok: false, error: 'المسار غير موجود' });
@@ -1257,6 +1537,8 @@ wss.on('connection', (ws) => {
     ws.send(statePayload());
   } else {
     boards.set(ws, { device: ws.device, lastSeen: Date.now() });
+    ws.voice = null;
+    ws.voiceBusy = false;
     console.log(`[ws] ESP32 متصل: ${ws.device} (المتصلون: ${boards.size})`);
     broadcastState(); // إبلاغ الهواتف أن ESP32 متصل
     if (hasSavedState(ws.device)) {
@@ -1273,8 +1555,20 @@ wss.on('connection', (ws) => {
     ws.isAlive = true;
   });
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
     ws.isAlive = true;
+
+    // الجهاز الصوتي: قطع صوت PCM خام (16kHz 16-bit mono) بين voice_start و voice_end
+    if (ws.role === 'esp32' && isBinary) {
+      if (ws.voice && Array.isArray(ws.voice.chunks)) {
+        if (ws.voice.bytes + raw.length <= VOICE_MAX_PCM_BYTES) {
+          ws.voice.chunks.push(raw);
+          ws.voice.bytes += raw.length;
+        }
+      }
+      return;
+    }
+
     let msg;
     try {
       msg = JSON.parse(raw.toString());
@@ -1296,6 +1590,37 @@ wss.on('connection', (ws) => {
       return;
     }
     if (msg.type === 'pong') return;
+    if (msg.type === 'voice_start') {
+      ws.voice = { chunks: [], bytes: 0, startedAt: Date.now() };
+      return;
+    }
+    if (msg.type === 'voice_cancel') {
+      ws.voice = null;
+      return;
+    }
+    if (msg.type === 'voice_end') {
+      const session = ws.voice;
+      ws.voice = null;
+      const armed = Boolean(msg.armed);
+      const lang = msg.lang === 'en' ? 'en' : 'ar';
+      const pcm = session ? Buffer.concat(session.chunks) : Buffer.alloc(0);
+      const reply = (payload) => {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice_result', ...payload }));
+      };
+      if (pcm.length < 1600) return reply({ ok: true, ignored: true, reason: 'too_short' });
+      if (ws.voiceBusy) return reply({ ok: false, error: 'الجهاز مشغول بطلب سابق' });
+      ws.voiceBusy = true;
+      handleVoiceUtterance(pcmToWav(pcm), { device: ws.device, armed, lang })
+        .then(reply)
+        .catch((err) => {
+          console.warn('[voice] خطأ في معالجة الصوت:', err.message);
+          reply({ ok: false, error: 'تعذر معالجة الصوت' });
+        })
+        .finally(() => {
+          ws.voiceBusy = false;
+        });
+      return;
+    }
     if (msg.type === 'wifi_ack') {
       // اللوحة استلمت بيانات الشبكة الجديدة — أعلم الهواتف
       const ok = Boolean(msg.ok);
