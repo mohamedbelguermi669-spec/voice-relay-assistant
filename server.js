@@ -1293,7 +1293,7 @@ function splitVoiceWake(raw) {
   return { command: `${before} ${after}`.replace(/\s+/g, ' ').trim() };
 }
 
-// تنفيذ أوامر الريليه على اللوحة التي أرسلت الصوت (نفس مسار أوامر الهاتف)
+// تنفيذ أوامر الريليه على لوحة الريليه المنفصلة (نفس مسار أوامر الهاتف)
 function applyBoardActions(actions, board) {
   let changed = false;
   for (const action of actions || []) {
@@ -1406,10 +1406,15 @@ server.on('upgrade', (req, socket, head) => {
 
   const rawDevice = url.searchParams.get('device') || (role === 'esp32' ? 'esp32' : 'phone');
   const device = rawDevice.replace(/[^\w.-]/g, '').slice(0, 40) || 'device';
+  // role=voice: جهاز صوتي فقط (ميكروفون + سماعة) بلا ريليه — ليس لوحة ريليه
+  const isVoice = role === 'esp32' && url.searchParams.get('role') === 'voice';
+  // target: لوحة الريليه التي تنفّذ أوامر هذا الجهاز الصوتي (اختياري)
+  const target = (url.searchParams.get('target') || '').replace(/[^\w.-]/g, '').slice(0, 40);
 
   wss.handleUpgrade(req, socket, head, (ws) => {
-    ws.role = role;
+    ws.role = isVoice ? 'voice' : role;
     ws.device = device;
+    ws.voiceTarget = target || null;
     ws.isAlive = true;
     ws.on('error', () => {});
     wss.emit('connection', ws);
@@ -1441,6 +1446,16 @@ function broadcastState() {
   for (const ws of phones.keys()) {
     if (ws.readyState === WebSocket.OPEN) ws.send(payload);
   }
+}
+
+// لوحة الريليه التي تنفّذ أوامر الجهاز الصوتي:
+// target إن حُدد، ثم اللوحة الافتراضية إن كانت متصلة، ثم أول لوحة ريليه متصلة
+function resolveVoiceBoard(ws) {
+  const online = [...new Set([...boards.values()].map((b) => b.device))];
+  if (ws.voiceTarget) return ws.voiceTarget;
+  if (online.includes(DEFAULT_DEVICE)) return DEFAULT_DEVICE;
+  if (online.length) return online[0];
+  return DEFAULT_DEVICE;
 }
 
 // إرسال أمر إلى لوحات جهاز واحد فقط (كل ESP32 له حالة مستقلة)
@@ -1535,6 +1550,11 @@ wss.on('connection', (ws) => {
   if (ws.role === 'phone') {
     phones.set(ws, { device: ws.device });
     ws.send(statePayload());
+  } else if (ws.role === 'voice') {
+    // الجهاز الصوتي: لا يظهر كلوحة ريليه ولا يستقبل أوامر الريليه
+    ws.voice = null;
+    ws.voiceBusy = false;
+    console.log(`[ws] جهاز صوتي متصل: ${ws.device} (بلا ريليه)`);
   } else {
     boards.set(ws, { device: ws.device, lastSeen: Date.now() });
     ws.voice = null;
@@ -1559,7 +1579,7 @@ wss.on('connection', (ws) => {
     ws.isAlive = true;
 
     // الجهاز الصوتي: قطع صوت PCM خام (16kHz 16-bit mono) بين voice_start و voice_end
-    if (ws.role === 'esp32' && isBinary) {
+    if (ws.role !== 'phone' && isBinary) {
       if (ws.voice && Array.isArray(ws.voice.chunks)) {
         if (ws.voice.bytes + raw.length <= VOICE_MAX_PCM_BYTES) {
           ws.voice.chunks.push(raw);
@@ -1610,7 +1630,8 @@ wss.on('connection', (ws) => {
       if (pcm.length < 1600) return reply({ ok: true, ignored: true, reason: 'too_short' });
       if (ws.voiceBusy) return reply({ ok: false, error: 'الجهاز مشغول بطلب سابق' });
       ws.voiceBusy = true;
-      handleVoiceUtterance(pcmToWav(pcm), { device: ws.device, armed, lang })
+      const targetBoard = resolveVoiceBoard(ws);
+      handleVoiceUtterance(pcmToWav(pcm), { device: targetBoard, armed, lang })
         .then(reply)
         .catch((err) => {
           console.warn('[voice] خطأ في معالجة الصوت:', err.message);
@@ -1645,6 +1666,8 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (ws.role === 'phone') {
       phones.delete(ws);
+    } else if (ws.role === 'voice') {
+      console.log(`[ws] انقطع الجهاز الصوتي: ${ws.device}`);
     } else {
       boards.delete(ws);
       console.log(`[ws] انقطع ESP32: ${ws.device} (المتصلون: ${boards.size})`);
