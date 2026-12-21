@@ -306,9 +306,8 @@ void startWebSocket() {
   String path = buildWsPath();
 
   if (SERVER_SSL) {
+    // بلا شهادة CA: المكتبة تتجاوز التحقق من الشهادة تلقائياً
     wsClient.beginSSL(SERVER_HOST, SERVER_PORT, path.c_str());
-    // Render يستخدم شهادة موثوقة؛ setInsecure يتجاوز التحقق من الشهادة على ESP32
-    wsClient.setInsecure();
   } else {
     wsClient.begin(SERVER_HOST, SERVER_PORT, path.c_str());
   }

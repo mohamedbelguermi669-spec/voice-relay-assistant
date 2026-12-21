@@ -208,7 +208,7 @@ void initVoice() {
 
   i2s_pin_config_t micPins;
   memset(&micPins, 0, sizeof(micPins));
-  micPins.mck_inout = I2S_PIN_NO_CHANGE;
+  micPins.mck_io_num = I2S_PIN_NO_CHANGE;
   micPins.bck_io_num = MIC_SCK;
   micPins.ws_io_num = MIC_WS;
   micPins.data_out_num = I2S_PIN_NO_CHANGE;
@@ -239,7 +239,7 @@ void initVoice() {
 
   i2s_pin_config_t ampPins;
   memset(&ampPins, 0, sizeof(ampPins));
-  ampPins.mck_inout = I2S_PIN_NO_CHANGE;
+  ampPins.mck_io_num = I2S_PIN_NO_CHANGE;
   ampPins.bck_io_num = AMP_BCLK;
   ampPins.ws_io_num = AMP_LRC;
   ampPins.data_out_num = AMP_DIN;
@@ -613,9 +613,8 @@ void startWebSocket() {
   String path = buildWsPath();
 
   if (SERVER_SSL) {
+    // بلا شهادة CA: المكتبة تتجاوز التحقق من الشهادة تلقائياً
     wsClient.beginSSL(SERVER_HOST, SERVER_PORT, path.c_str());
-    // Render يستخدم شهادة موثوقة؛ setInsecure يتجاوز التحقق من الشهادة على ESP32
-    wsClient.setInsecure();
   } else {
     wsClient.begin(SERVER_HOST, SERVER_PORT, path.c_str());
   }
