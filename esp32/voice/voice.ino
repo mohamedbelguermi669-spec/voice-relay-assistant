@@ -351,7 +351,7 @@ void playVoiceReply(const String &text) {
 
   String path = "/api/tts?format=pcm&text=" + urlEncode(text) + "&lang=" + String(VOICE_LANG);
   if (strlen(SERVER_TOKEN) > 0) path += "&token=" + urlEncode(String(SERVER_TOKEN));
-  String url = (SERVER_SSL ? "https://" : "http://") + String(SERVER_HOST) + ":" + String(SERVER_PORT) + path;
+  String url = (SERVER_SSL ? "https://" : "http://") + serverHost() + ":" + String(SERVER_PORT) + path;
 
   WiFiClientSecure tls;
   WiFiClient plain;
@@ -612,6 +612,21 @@ String buildWsPath() {
   return path;
 }
 
+String serverHost() {
+  String h = String(SERVER_HOST);
+  // تجاهل أي بادئة بروتوكول أدخلها المستخدم بالخطأ (https://، wss:// ...)
+  if (h.startsWith("https://")) h = h.substring(8);
+  else if (h.startsWith("http://")) h = h.substring(7);
+  else if (h.startsWith("wss://")) h = h.substring(6);
+  else if (h.startsWith("ws://")) h = h.substring(5);
+  // إزالة «/» في النهاية
+  while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+  // إزالة المنفذ إن أُدخل مع المضيف
+  int colon = h.indexOf(':');
+  if (colon > 0) h = h.substring(0, colon);
+  return h;
+}
+
 void startWebSocket() {
   if (wsStarted) return;
   wsStarted = true;
@@ -620,9 +635,9 @@ void startWebSocket() {
 
   if (SERVER_SSL) {
     // بلا شهادة CA: المكتبة تتجاوز التحقق من الشهادة تلقائياً
-    wsClient.beginSSL(SERVER_HOST, SERVER_PORT, path.c_str());
+    wsClient.beginSSL(serverHost().c_str(), SERVER_PORT, path.c_str());
   } else {
-    wsClient.begin(SERVER_HOST, SERVER_PORT, path.c_str());
+    wsClient.begin(serverHost().c_str(), SERVER_PORT, path.c_str());
   }
 
   wsClient.onEvent(onWsEvent);
@@ -630,7 +645,7 @@ void startWebSocket() {
   // نبضات WebSocket على مستوى المكتبة لاكتشاف الاتصال الميت بسرعة
   wsClient.enableHeartbeat(15000, 3000, 2);
 
-  Serial.printf("[WS] connecting to %s%s:%d%s\n", SERVER_SSL ? "wss://" : "ws://", SERVER_HOST, SERVER_PORT, path.c_str());
+  Serial.printf("[WS] connecting to %s%s:%d%s\n", SERVER_SSL ? "wss://" : "ws://", serverHost().c_str(), SERVER_PORT, path.c_str());
 }
 
 // ============================================================

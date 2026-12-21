@@ -311,11 +311,20 @@ void startWebSocket() {
 
   String path = buildWsPath();
 
+  String h = String(SERVER_HOST);
+  if (h.startsWith("https://")) h = h.substring(8);
+  else if (h.startsWith("http://")) h = h.substring(7);
+  else if (h.startsWith("wss://")) h = h.substring(6);
+  else if (h.startsWith("ws://")) h = h.substring(5);
+  while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+  int _c = h.indexOf(':');
+  if (_c > 0) h = h.substring(0, _c);
+
   if (SERVER_SSL) {
     // بلا شهادة CA: المكتبة تتجاوز التحقق من الشهادة تلقائياً
-    wsClient.beginSSL(SERVER_HOST, SERVER_PORT, path.c_str());
+    wsClient.beginSSL(h.c_str(), SERVER_PORT, path.c_str());
   } else {
-    wsClient.begin(SERVER_HOST, SERVER_PORT, path.c_str());
+    wsClient.begin(h.c_str(), SERVER_PORT, path.c_str());
   }
 
   wsClient.onEvent(onWsEvent);
@@ -323,7 +332,7 @@ void startWebSocket() {
   // نبضات WebSocket على مستوى المكتبة لاكتشاف الاتصال الميت بسرعة
   wsClient.enableHeartbeat(15000, 3000, 2);
 
-  Serial.printf("[WS] connecting to %s%s:%d%s\n", SERVER_SSL ? "wss://" : "ws://", SERVER_HOST, SERVER_PORT, path.c_str());
+  Serial.printf("[WS] connecting to %s%s:%d%s\n", SERVER_SSL ? "wss://" : "ws://", h.c_str(), SERVER_PORT, path.c_str());
 }
 
 // ============================================================
