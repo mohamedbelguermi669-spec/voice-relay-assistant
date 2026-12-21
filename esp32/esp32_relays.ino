@@ -361,9 +361,15 @@ void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
 
 void scanVisibleNetworks() {
   Serial.println("[WiFi] scanning visible 2.4GHz networks ...");
+  WiFi.mode(WIFI_STA);
+  delay(100);
   int n = WiFi.scanNetworks();
+  if (n == WIFI_SCAN_FAILED) {
+    delay(300);
+    n = WiFi.scanNetworks();
+  }
   if (n <= 0) {
-    Serial.println("[WiFi] scan: no 2.4GHz network found");
+    Serial.printf("[WiFi] scan: no 2.4GHz network found (result=%d)\n", n);
     return;
   }
   for (int i = 0; i < n; i++) {
@@ -451,8 +457,10 @@ void setup() {
     Serial.println();
     if (WiFi.status() != WL_CONNECTED) {
       Serial.printf("[WiFi] direct connection failed, status=%d\n", (int)WiFi.status());
-      WiFi.disconnect();
-      delay(200);
+      WiFi.disconnect(false);
+      delay(100);
+      WiFi.mode(WIFI_STA);
+      delay(100);
       scanVisibleNetworks();
       Serial.println("[WiFi] opening setup portal");
       openConfigPortal();
