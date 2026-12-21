@@ -634,6 +634,43 @@ void startWebSocket() {
 }
 
 // ============================================================
+// تشخيص الواي فاي: سبب الفشل + قائمة الشبكات المرئية (2.4GHz فقط)
+// ============================================================
+const char *wifiReasonText(uint8_t reason) {
+  switch (reason) {
+    case 2:   return "auth expire";
+    case 3:   return "deauth";
+    case 8:   return "assoc leave";
+    case 15:  return "wrong password (4-way handshake timeout)";
+    case 201: return "no AP found (wrong name, out of range, or 5GHz only)";
+    case 202: return "auth expire";
+    case 203: return "auth fail";
+    case 204: return "handshake timeout";
+    default:  return "other";
+  }
+}
+
+void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    uint8_t r = info.wifi_sta_disconnected.reason;
+    Serial.printf("[WiFi] disconnected, reason=%u (%s)\n", (unsigned)r, wifiReasonText(r));
+  }
+}
+
+void scanVisibleNetworks() {
+  Serial.println("[WiFi] scanning visible 2.4GHz networks ...");
+  int n = WiFi.scanNetworks();
+  if (n <= 0) {
+    Serial.println("[WiFi] scan: no 2.4GHz network found");
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    Serial.printf("[WiFi] scan %d) %s  RSSI=%d  ch=%d  %s\n", i + 1, WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : "locked");
+  }
+  WiFi.scanDelete();
+}
+
+// ============================================================
 // شبكة إعداد الواي فاي عبر الهاتف (WiFiManager)
 // ============================================================
 void openConfigPortal() {
@@ -684,6 +721,7 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
+  WiFi.onEvent(onWifiEvent);
 
   wm.setDarkMode(true);
   wm.setTitle("Relay Setup");
@@ -703,7 +741,11 @@ void setup() {
     }
     Serial.println();
     if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("[WiFi] direct connection failed — opening setup portal");
+      Serial.printf("[WiFi] direct connection failed, status=%d\n", (int)WiFi.status());
+      WiFi.disconnect();
+      delay(200);
+      scanVisibleNetworks();
+      Serial.println("[WiFi] opening setup portal");
       openConfigPortal();
       if (WiFi.status() != WL_CONNECTED) {
         delay(1000);
