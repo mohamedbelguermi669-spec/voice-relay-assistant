@@ -62,6 +62,8 @@
 //   4) تُحفظ الشبكة في فلاش ESP32 وتبقى بعد إعادة التشغيل
 #define WIFI_AP_PASSWORD "relay1234"
 #define WIFI_PORTAL_TIMEOUT_S 180   // مدة فتح شبكة الإعداد بالثواني (0 = بدون حد)
+#define WIFI_BOOT_PIN 0             // زر BOOT على اللوحة
+#define WIFI_BOOT_HOLD_MS 3000UL    // أمسك زر BOOT عند التشغيل 3 ثوانٍ لمسح شبكة الواي فاي المحفوظة
 
 // ============================================================
 // 2) إعدادات السيرفر — عدّل هنا
@@ -662,6 +664,20 @@ void setup() {
   // جهّز الميكروفون والسماعة
   initVoice();
 
+  // إمساك زر BOOT عند التشغيل 3 ثوانٍ يمسح شبكة الواي فاي المحفوظة (إن كانت كلمة المرور خاطئة)
+  pinMode(WIFI_BOOT_PIN, INPUT_PULLUP);
+  if (digitalRead(WIFI_BOOT_PIN) == LOW) {
+    Serial.println("[WiFi] BOOT pressed — hold 3 s to clear saved WiFi ...");
+    unsigned long bootT0 = millis();
+    while (digitalRead(WIFI_BOOT_PIN) == LOW && millis() - bootT0 < WIFI_BOOT_HOLD_MS) delay(50);
+    if (digitalRead(WIFI_BOOT_PIN) == LOW) {
+      wm.resetSettings();
+      Serial.println("[WiFi] saved WiFi cleared — restarting into setup portal");
+      delay(500);
+      ESP.restart();
+    }
+  }
+
   // الواي فاي عبر WiFiManager:
   // يتصل بالشبكة المحفوظة، وإن لم توجد أو فشل الاتصال يفتح شبكة إعداد للهاتف
   WiFi.mode(WIFI_STA);
@@ -669,7 +685,9 @@ void setup() {
 
   wm.setDarkMode(true);
   wm.setTitle("Relay Setup");
-  wm.setConnectTimeout(20);
+  wm.setShowInfoErase(true);   // زر مسح الشبكات المحفوظة في صفحة الإعداد
+  wm.setConnectTimeout(30);    // 30 ثانية قبل اعتبار الاتصال فاشلاً
+  wm.setConnectRetries(3);     // 3 محاولات قبل فتح شبكة الإعداد
   wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
 
   Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
