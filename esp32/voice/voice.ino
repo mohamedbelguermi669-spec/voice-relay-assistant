@@ -54,12 +54,16 @@
 // ============================================================
 // 1) إعدادات الواي فاي — عبر الهاتف (WiFiManager)
 // ============================================================
-// لا تكتب اسم الشبكة وكلمة مرورها هنا.
-// أول تشغيل، أو إذا فشل الاتصال بالشبكة المحفوظة، يفتح ESP32 شبكة خاصة:
+// الطريقة الأسهل: اكتب اسم شبكة الواي فاي وكلمة مرورها مباشرة في WIFI_SSID و WIFI_PASS أدناه
+// (يجب أن تكون الشبكة 2.4GHz). يتصل بها الجهاز مباشرة بلا شبكة إعداد ولا متصفح.
+// إذا تركتهما فارغين ""، يعمل الجهاز بطريقة WiFiManager: يتصل بالشبكة المحفوظة،
+// وإن فشل يفتح شبكة إعداد:
 // 1) اتصل من الهاتف بالشبكة: RelaySetup-<معرّف اللوحة> (مثال: RelaySetup-esp32-a1b2c3)
 //   2) بكلمة المرور: WIFI_AP_PASSWORD (8 أحرف على الأقل، أو "" لشبكة مفتوحة)
 //   3) افتح المتصفح على 192.168.4.1 واختر شبكة المكان الجديد وأدخل كلمة مرورها
 //   4) تُحفظ الشبكة في فلاش ESP32 وتبقى بعد إعادة التشغيل
+#define WIFI_SSID ""                // اسم شبكة الواي فاي (2.4GHz) — الطريقة الأسهل
+#define WIFI_PASS ""                // كلمة مرور الواي فاي
 #define WIFI_AP_PASSWORD "relay1234"
 #define WIFI_PORTAL_TIMEOUT_S 180   // مدة فتح شبكة الإعداد بالثواني (0 = بدون حد)
 #define WIFI_BOOT_PIN 0             // زر BOOT على اللوحة
@@ -678,8 +682,6 @@ void setup() {
     }
   }
 
-  // الواي فاي عبر WiFiManager:
-  // يتصل بالشبكة المحفوظة، وإن لم توجد أو فشل الاتصال يفتح شبكة إعداد للهاتف
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
 
@@ -690,6 +692,30 @@ void setup() {
   wm.setConnectRetries(3);     // 3 محاولات قبل فتح شبكة الإعداد
   wm.setConfigPortalTimeout(WIFI_PORTAL_TIMEOUT_S);
 
+  // الطريقة الأسهل: إذا كتبت اسم الشبكة وكلمة مرورها في WIFI_SSID و WIFI_PASS، يتصل مباشرة
+  if (strlen(WIFI_SSID) > 0) {
+    Serial.printf("[WiFi] connecting to %s ...\n", WIFI_SSID);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000UL) {
+      delay(250);
+      Serial.print(".");
+    }
+    Serial.println();
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[WiFi] direct connection failed — opening setup portal");
+      openConfigPortal();
+      if (WiFi.status() != WL_CONNECTED) {
+        delay(1000);
+        ESP.restart();
+      }
+    }
+    Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    lastWifiTry = millis();
+    return;
+  }
+
+  // بلا اسم شبكة في الكود: WiFiManager (الشبكة المحفوظة أو شبكة الإعداد للهاتف)
   Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
   if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
     Serial.println("[WiFi] setup portal timed out with no connection — restarting");
