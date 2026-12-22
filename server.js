@@ -1329,6 +1329,22 @@ async function handleVoiceUtterance(wav, { device, lang }) {
   return { ok: true, heard, command, reply: out.body.reply || '', actions };
 }
 
+// ---------- صوت من المتصفح (الموقع كجهاز صوتي) ----------
+app.post('/api/voice', requireAuth, express.raw({ type: 'audio/wav', limit: '2mb' }), async (req, res) => {
+  try {
+    const wav = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+    if (!wav.length) return res.status(400).json({ ok: false, error: 'لا يوجد صوت' });
+    const lang = req.query.lang === 'en' ? 'en' : 'ar';
+    const board = String(req.query.board || '').replace(/[^\w.-]/g, '').slice(0, 40);
+    const device = board || DEFAULT_DEVICE;
+    const result = await handleVoiceUtterance(wav, { device, lang });
+    return res.json(result);
+  } catch (err) {
+    console.error('[voice:web] خطأ:', err.message);
+    return res.status(500).json({ ok: false, error: 'تعذر معالجة الصوت' });
+  }
+});
+
 app.use('/api', (req, res) => {
   res.status(404).json({ ok: false, error: 'المسار غير موجود' });
 });

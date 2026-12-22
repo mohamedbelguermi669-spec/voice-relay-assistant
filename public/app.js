@@ -43,6 +43,8 @@ const connPill = $('connPill');
 const connText = $('connText');
 const micBtn = $('micBtn');
 const micHint = $('micHint');
+const webVoiceBtn = $('webVoiceBtn');
+const webVoiceStatus = $('webVoiceStatus');
 const userEl = $('userText');
 const aiEl = $('aiText');
 const aiState = $('aiState');
@@ -1644,6 +1646,147 @@ function boot() {
   syncPreferences();
   syncHistory();
   registerServiceWorker();
+}
+
+// ============================================================
+// صوت من المتصفح: تسجيل PCM وإرساله للسيرفر (الموقع كجهاز صوتي)
+// ============================================================
+let webVoiceRecording = false;
+let webVoiceChunks = [];
+let webVoiceContext = null;
+let webVoiceSource = null;
+let webVoiceProcessor = null;
+let webVoiceStream = null;
+
+function writeStr(view, off, s) {
+  for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+}
+
+function encodeWav(pcm, sampleRate) {
+  const buffer = new ArrayBuffer(44 + pcm.length * 2);
+  const view = new DataView(buffer);
+  writeStr(view, 0, 'RIFF');
+  view.setUint32(4, 36 + pcm.length * 2, true);
+  writeStr(view, 8, 'WAVE');
+  writeStr(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(view, 36, 'data');
+  view.setUint32(40, pcm.length * 2, true);
+  let off = 44;
+  for (let i = 0; i < pcm.length; i++) {
+    view.setInt16(off, pcm[i], true);
+    off += 2;
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+async function startWebVoice() {
+  if (webVoiceRecording) return;
+  try {
+    webVoiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (e) {
+    const msg = t('تعذّر الوصول للميكروفون.', 'Could not access the microphone.');
+    toast(msg);
+    if (webVoiceStatus) webVoiceStatus.textContent = msg;
+    return;
+  }
+  webVoiceContext = new (window.AudioContext || window.webkitAudioContext)();
+  webVoiceSource = webVoiceContext.createMediaStreamSource(webVoiceStream);
+  webVoiceProcessor = webVoiceContext.createScriptProcessor(4096, 1, 1);
+  webVoiceChunks = [];
+  webVoiceProcessor.onaudioprocess = (e) => {
+    const data = e.inputBuffer.getChannelData(0);
+    webVoiceChunks.push(new Float32Array(data));
+  };
+  webVoiceSource.connect(webVoiceProcessor);
+  webVoiceProcessor.connect(webVoiceContext.destination);
+  webVoiceRecording = true;
+  if (webVoiceBtn) webVoiceBtn.textContent = t('إيقاف وإرسال', 'Stop and send');
+  if (webVoiceStatus) webVoiceStatus.textContent = t('جارٍ التسجيل... اضغط مرة أخرى للإيقاف.', 'Recording... tap again to stop.');
+}
+
+async function stopWebVoice() {
+  if (!webVoiceRecording) return;
+  webVoiceRecording = false;
+  try { webVoiceProcessor?.disconnect(); } catch (e) {}
+  try { webVoiceSource?.disconnect(); } catch (e) {}
+  try { webVoiceStream?.getTracks().forEach((t) => t.stop()); } catch (e) {}
+
+  const sampleRate = webVoiceContext ? webVoiceContext.sampleRate : 44100;
+  let total = 0;
+  for (const c of webVoiceChunks) total += c.length;
+  const samples = new Float32Array(total);
+  let off = 0;
+  for (const c of webVoiceChunks) {
+    samples.set(c, off);
+    off += c.length;
+  }
+
+  const targetRate = 16000;
+  const ratio = sampleRate / targetRate;
+  const newLen = Math.max(1, Math.round(samples.length / ratio));
+  const down = new Float32Array(newLen);
+  for (let i = 0; i < newLen; i++) {
+    const idx = Math.min(samples.length - 1, Math.round(i * ratio));
+    down[i] = samples[idx];
+  }
+  const pcm = new Int16Array(down.length);
+  for (let i = 0; i < down.length; i++) {
+    let s = Math.max(-1, Math.min(1, down[i]));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  const wav = encodeWav(pcm, targetRate);
+
+  if (webVoiceBtn) webVoiceBtn.textContent = t('جارٍ الإرسال...', 'Sending...');
+  if (webVoiceStatus) webVoiceStatus.textContent = t('جارٍ معالجة الصوت...', 'Processing audio...');
+
+  try {
+    const token = getToken();
+    const url = apiUrl('/api/voice?lang=' + (isEn() ? 'en' : 'ar'));
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'audio/wav' }, token ? { 'x-token': token } : {}),
+      body: wav,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      const msg = data.error || t('فشل معالجة الصوت.', 'Audio processing failed.');
+      if (webVoiceStatus) webVoiceStatus.textContent = msg;
+      toast(msg);
+      return;
+    }
+    if (data.heard) userEl.textContent = data.heard;
+    if (data.reply) {
+      aiEl.textContent = data.reply;
+      speak(data.reply);
+    } else if (data.ignored) {
+      const msg = t('لم أسمع أمراً واضحاً.', 'I did not hear a clear command.');
+      aiEl.textContent = msg;
+    }
+    if (webVoiceStatus) webVoiceStatus.textContent = '';
+  } catch (e) {
+    const msg = t('خطأ في الاتصال بالسيرفر.', 'Server connection error.');
+    if (webVoiceStatus) webVoiceStatus.textContent = msg;
+    toast(msg);
+  } finally {
+    if (webVoiceBtn) webVoiceBtn.textContent = t('سجل من المتصفح', 'Record from browser');
+    webVoiceChunks = [];
+    try { webVoiceContext?.close(); } catch (e) {}
+    webVoiceContext = null;
+  }
+}
+
+if (webVoiceBtn) {
+  webVoiceBtn.addEventListener('click', () => {
+    if (webVoiceRecording) stopWebVoice();
+    else startWebVoice();
+  });
 }
 
 boot();
