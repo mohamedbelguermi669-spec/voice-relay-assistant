@@ -163,6 +163,7 @@ bool voiceReady = false;
 unsigned long voiceRecStart = 0;
 unsigned long voiceLastLoud = 0;
 unsigned long voiceWaitStart = 0;
+unsigned long nextWaitPrintAt = 0;
 uint8_t voiceLoudChunks = 0;
 float micNoiseFloor = 40.0f;
 float micDc = 0.0f;
@@ -432,6 +433,9 @@ void voiceLoop() {
       voiceState = VOICE_IDLE;
       Serial.println("[voice] timeout waiting for server");
       pendingErrorBeep = true;
+    } else if ((long)(millis() - nextWaitPrintAt) >= 0) {
+      nextWaitPrintAt = millis() + 5000UL;
+      Serial.printf("[voice] still waiting %lu s, heap=%lu\n", (millis() - voiceWaitStart) / 1000UL, (unsigned long)ESP.getFreeHeap());
     }
     return;
   }
@@ -485,6 +489,7 @@ void voiceLoop() {
     wsClient.sendTXT(out);
     voiceState = VOICE_WAIT_RESULT;
     voiceWaitStart = millis();
+    nextWaitPrintAt = millis() + 5000UL;
     Serial.printf("[voice] sent %lu ms — waiting result\n", recDur);
   }
 }
