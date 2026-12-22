@@ -105,7 +105,7 @@
 #define AMP_DIN 17               // MAX98357A DIN
 #define MIC_SAMPLE_RATE 16000    // تردد التسجيل المرسل للسيرفر
 #define AMP_SAMPLE_RATE 24000    // تردد صوت الرد القادم من السيرفر (PCM 24kHz)
-#define MIC_GAIN 16              // تضخيم الميكروفون (ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش)
+#define MIC_GAIN 4              // تضخيم الميكروفون (ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش)
 #define VAD_START_FACTOR 3.0f    // بدء التسجيل: أعلى من ضجيج الغرفة بهذا المضاعف
 #define VAD_START_MIN 70.0f      // أدنى مستوى لبدء التسجيل (بعد التضخيم)
 #define VAD_SILENCE_FACTOR 2.0f  // اعتبار الصوت صمتاً: أقل من ضجيج الغرفة بهذا المضاعف
@@ -164,6 +164,7 @@ unsigned long voiceRecStart = 0;
 unsigned long voiceLastLoud = 0;
 unsigned long voiceWaitStart = 0;
 unsigned long nextWaitPrintAt = 0;
+unsigned long nextMicPrintAt = 0;
 uint8_t voiceLoudChunks = 0;
 float micNoiseFloor = 40.0f;
 float micDc = 0.0f;
@@ -464,6 +465,10 @@ void voiceLoop() {
       voiceLastLoud = voiceRecStart;
       sendVoiceChunk(MIC_CHUNK_SAMPLES);
       Serial.println("[voice] speech detected — recording");
+    }
+    if ((long)(millis() - nextMicPrintAt) >= 0) {
+      nextMicPrintAt = millis() + 2000UL;
+      Serial.printf("[mic] level=%.0f floor=%.0f start=%.0f\n", level, micNoiseFloor, startThresh);
     }
     return;
   }
