@@ -1337,8 +1337,6 @@ function closeModal(modal) {
 function openSettings(message) {
   settingsError.textContent = message || '';
   settingsError.hidden = !message;
-  serverInput.value = getServerBase();
-  tokenInput.value = getToken();
   openModal(settingsModal);
 }
 
@@ -1364,30 +1362,9 @@ document.addEventListener('keydown', (event) => {
 });
 
 saveTokenBtn.addEventListener('click', () => {
-  const rawServer = serverInput.value.trim().replace(/\/+$/, '');
-  if (rawServer && !/^https?:\/\/[^\s/]+/i.test(rawServer)) {
-    settingsError.textContent = t('عنوان السيرفر يجب أن يبدأ بـ http:// أو https://', 'The server address must start with http:// or https://');
-    settingsError.hidden = false;
-    return;
-  }
-
-  const value = tokenInput.value.trim();
-  if (value) localStorage.setItem(KEYS.token, value);
-  else localStorage.removeItem(KEYS.token);
-  if (rawServer) localStorage.setItem(KEYS.server, rawServer);
-  else localStorage.removeItem(KEYS.server);
-
   settingsError.hidden = true;
   tokenDialogShown = false;
   closeModal(settingsModal);
-  toast(t('تم حفظ الإعدادات، جارٍ إعادة الاتصال', 'Settings saved, reconnecting'));
-  reconnectNow();
-  syncPreferences();
-  syncHistory();
-});
-
-tokenInput.addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') saveTokenBtn.click();
 });
 
 // ============================================================
