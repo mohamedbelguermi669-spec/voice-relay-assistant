@@ -1775,7 +1775,7 @@ async function stopWebVoice() {
     if (webVoiceStatus) webVoiceStatus.textContent = msg;
     toast(msg);
   } finally {
-    if (webVoiceBtn) webVoiceBtn.textContent = t('سجل من المتصفح', 'Record from browser');
+    if (webVoiceBtn) webVoiceBtn.textContent = t('سجل', 'Record');
     webVoiceChunks = [];
     try { webVoiceContext?.close(); } catch (e) {}
     webVoiceContext = null;
