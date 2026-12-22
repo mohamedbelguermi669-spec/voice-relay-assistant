@@ -41,6 +41,7 @@
  */
 
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <esp_mac.h>
 #include <WiFiManager.h>
 #include <WebSocketsClient.h>
@@ -659,23 +660,68 @@ void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   }
 }
 
+const char *wifiStatusText(int st) {
+  switch (st) {
+    case WL_IDLE_STATUS:     return "idle";
+    case WL_NO_SSID_AVAIL:   return "SSID not found";
+    case WL_SCAN_COMPLETED:  return "scan done";
+    case WL_CONNECTED:       return "connected";
+    case WL_CONNECT_FAILED:  return "connect failed (wrong password?)";
+    case WL_CONNECTION_LOST: return "connection lost";
+    case WL_DISCONNECTED:    return "disconnected";
+    default:                 return "unknown";
+  }
+}
+
+// جهّز الراديو: قنوات 1-13، بلا نوم، إعادة اتصال تلقائية
+void wifiSetupRadio() {
+  WiFi.persistent(true);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.setHostname("esp32-voice");
+  // إعداد الدولة يفعّل القنوات 12 و13. بدون ذلك قد لا يرى ESP32 راوتراً على قناة 12/13
+  esp_err_t err = esp_wifi_set_country_code("FR", true);
+  Serial.printf("[WiFi] radio ready, country set=%d (channels 1-13)\n", (int)err);
+  delay(100);
+}
+
 void scanVisibleNetworks() {
   Serial.println("[WiFi] scanning visible 2.4GHz networks ...");
+  // أوقف إعادة الاتصال التلقائية مؤقتاً حتى لا يفشل المسح
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(true, false);
+  delay(250);
   WiFi.mode(WIFI_STA);
-  delay(100);
-  int n = WiFi.scanNetworks();
-  if (n == WIFI_SCAN_FAILED) {
-    delay(300);
-    n = WiFi.scanNetworks();
+  delay(150);
+
+  int n = -1;
+  for (int t = 1; t <= 3; t++) {
+    n = (int)WiFi.scanNetworks(false, true, false, 300);
+    if (n >= 0) break;
+    Serial.printf("[WiFi] scan try %d failed (result=%d), retry ...\n", t, n);
+    delay(600);
   }
+
   if (n <= 0) {
     Serial.printf("[WiFi] scan: no 2.4GHz network found (result=%d)\n", n);
+    WiFi.setAutoReconnect(true);
     return;
   }
+
   for (int i = 0; i < n; i++) {
     Serial.printf("[WiFi] scan %d) %s  RSSI=%d  ch=%d  %s\n", i + 1, WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i), (int)WiFi.channel(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "open" : "locked");
   }
+  if (strlen(WIFI_SSID) > 0) {
+    bool targetSeen = false;
+    for (int i = 0; i < n; i++) {
+      if (WiFi.SSID(i).equalsIgnoreCase(WIFI_SSID)) { targetSeen = true; break; }
+    }
+    if (targetSeen) Serial.printf("[WiFi] target \"%s\" IS visible\n", WIFI_SSID);
+    else Serial.printf("[WiFi] target \"%s\" is NOT visible — check exact name, router 2.4GHz, distance\n", WIFI_SSID);
+  }
   WiFi.scanDelete();
+  WiFi.setAutoReconnect(true);
 }
 
 // ============================================================
@@ -704,14 +750,11 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println();
-  Serial.println("=== Voice Relay Assistant — ESP32 (Sinko) ===");
+  Serial.println("=== Voice Relay Assistant — ESP32 (voice) ===");
 
   // معرّف اللوحة: تلقائي من MAC أو ثابت حسب DEVICE_ID
   initDeviceId();
   Serial.printf("[device] id=%s, setup AP=%s\n", deviceId.c_str(), apName.c_str());
-
-  // جهّز الميكروفون والسماعة
-  initVoice();
 
   // إمساك زر BOOT عند التشغيل 3 ثوانٍ يمسح شبكة الواي فاي المحفوظة (إن كانت كلمة المرور خاطئة)
   pinMode(WIFI_BOOT_PIN, INPUT_PULLUP);
@@ -727,8 +770,7 @@ void setup() {
     }
   }
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
+  wifiSetupRadio();
   WiFi.onEvent(onWifiEvent);
 
   wm.setDarkMode(true);
@@ -740,20 +782,33 @@ void setup() {
 
   // الطريقة الأسهل: إذا كتبت اسم الشبكة وكلمة مرورها في WIFI_SSID و WIFI_PASS، يتصل مباشرة
   if (strlen(WIFI_SSID) > 0) {
-    Serial.printf("[WiFi] connecting to %s ...\n", WIFI_SSID);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
-    unsigned long t0 = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000UL) {
-      delay(250);
-      Serial.print(".");
-    }
-    Serial.println();
-    if (WiFi.status() != WL_CONNECTED) {
-      Serial.printf("[WiFi] direct connection failed, status=%d\n", (int)WiFi.status());
-      WiFi.disconnect(false);
-      delay(100);
+    bool connected = false;
+    for (int attempt = 1; attempt <= 2 && !connected; attempt++) {
+      Serial.printf("[WiFi] connecting to \"%s\" (attempt %d/2) ...\n", WIFI_SSID, attempt);
+      WiFi.setAutoReconnect(false);
+      WiFi.disconnect(true, false);   // ابدأ نظيفاً بلا مسح الشبكات المحفوظة
+      delay(200);
       WiFi.mode(WIFI_STA);
       delay(100);
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      int lastStatus = -1;
+      unsigned long t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000UL) {
+        int st = (int)WiFi.status();
+        if (st != lastStatus) {
+          lastStatus = st;
+          Serial.printf("[WiFi] status=%d (%s)\n", st, wifiStatusText(st));
+          if (st == (int)WL_CONNECT_FAILED || st == (int)WL_NO_SSID_AVAIL) break;
+        }
+        delay(250);
+        Serial.print(".");
+      }
+      Serial.println();
+      connected = (WiFi.status() == WL_CONNECTED);
+      if (!connected) Serial.printf("[WiFi] attempt %d failed, status=%d (%s)\n", attempt, (int)WiFi.status(), wifiStatusText((int)WiFi.status()));
+      WiFi.setAutoReconnect(true);
+    }
+    if (!connected) {
       scanVisibleNetworks();
       Serial.println("[WiFi] opening setup portal");
       openConfigPortal();
@@ -762,20 +817,20 @@ void setup() {
         ESP.restart();
       }
     }
-    Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
-    lastWifiTry = millis();
-    return;
-  }
-
-  // بلا اسم شبكة في الكود: WiFiManager (الشبكة المحفوظة أو شبكة الإعداد للهاتف)
-  Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
-  if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
-    Serial.println("[WiFi] setup portal timed out with no connection — restarting");
-    delay(1000);
-    ESP.restart();
+  } else {
+    // بلا اسم شبكة في الكود: WiFiManager (الشبكة المحفوظة أو شبكة الإعداد للهاتف)
+    Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
+    if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
+      Serial.println("[WiFi] setup portal timed out with no connection — restarting");
+      delay(1000);
+      ESP.restart();
+    }
   }
   Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
   lastWifiTry = millis();
+
+  // جهّز الميكروفون والسماعة بعد نجاح الواي فاي (تغذية أنظف عند بدء الراديو)
+  initVoice();
 }
 
 // ============================================================
