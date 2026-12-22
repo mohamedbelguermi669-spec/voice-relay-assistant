@@ -950,7 +950,7 @@ function cacheTts(key, buf) {
 async function synthesizeEdgeTTS(text, pitch, rate, lang = 'ar') {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
   const tts = new MsEdgeTTS();
-  const voice = lang === 'en' ? 'en-US-GuyNeural' : 'ar-SA-HamedNeural';
+  const voice = lang === 'en' ? 'en-US-JennyNeural' : 'ar-SA-ZariyahNeural';
   await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
   const pitchStr = `${(pitch - 1) * 12 >= 0 ? '+' : ''}${((pitch - 1) * 12).toFixed(1)}st`;
   const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
