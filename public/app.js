@@ -22,7 +22,6 @@ const KEYS = {
   prefs: 'sami.prefs',
   lang: 'sami.lang',
   boardNames: 'sami.boardNames',
-  wake: 'sami.wake',
 };
 
 const HISTORY_LIMIT = 20;
@@ -44,7 +43,6 @@ const connPill = $('connPill');
 const connText = $('connText');
 const micBtn = $('micBtn');
 const micHint = $('micHint');
-const wakeBtn = $('wakeBtn');
 const userEl = $('userText');
 const aiEl = $('aiText');
 const aiState = $('aiState');
@@ -857,221 +855,7 @@ function updateMicHint() {
   }
   if (state.listening) micHint.textContent = t('أستمع إليك... اضغط مرة أخرى للإيقاف', 'Listening... tap again to stop');
   else if (state.processing) micHint.textContent = t('جارٍ فهم الأمر...', 'Understanding...');
-  else if (wakeArmedUntil > Date.now()) micHint.textContent = t('أستمع لأمرك...', 'Listening for your command...');
-  else if (wakeEnabled && wakeSupported()) micHint.textContent = t(`قل «${WAKE_WORD}» ثم أمرك`, `Say "${WAKE_WORD_EN}" then your command`);
   else micHint.textContent = baseHint();
-}
-
-// ============================================================
-// كلمة التنبيه «سينكو» (وضع الاستماع الدائي في المتصفح)
-// ============================================================
-const WAKE_WORD = 'سينكو';
-const WAKE_WORD_EN = 'Sinko';
-const WAKE_ARM_MS = 10000;
-
-let wakeEnabled = localStorage.getItem(KEYS.wake) === '1';
-let wakeRec = null;
-let wakePaused = false;
-let wakeRestartTimer = null;
-let wakeArmTimer = null;
-let wakeArmedUntil = 0;
-
-function wakeSupported() {
-  return Boolean(SpeechRecognitionCtor) && !isNative;
-}
-
-// إرجاع { command } إن وُجدت كلمة التنبيه في النص (command قد تكون فارغة)
-function splitWakeWord(raw) {
-  const text = String(raw || '').trim();
-  if (!text) return null;
-  const re = /^\s*(?:يا\s+|hey\s+)?(?:سين\s*كو|سن\s*كو|سين\s*قو|سن\s*قو|sinko|senko|seenko|synko|sinku)(?=[\s،,.!؟?]|$)/i;
-  for (const source of [text, normalizeWakeText(text)]) {
-    const m = source.match(re);
-    if (!m) continue;
-    const before = source.slice(0, m.index);
-    const after = source.slice(m.index + m[0].length);
-    const command = `${before} ${after}`.replace(/\s+/g, ' ').replace(/^[،,.!؟?\s]+/, '').trim();
-    return { command };
-  }
-  return null;
-}
-
-function normalizeWakeText(value) {
-  return String(value || '')
-    .toLowerCase()
-    .replace(/[\u064B-\u0652\u0670]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/[^\p{L}\p{N}\s،,.!؟?]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-// صوت قصير عند سماع كلمة التنبيه وحدها
-let wakeAudioCtx = null;
-function wakeBeep() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    wakeAudioCtx = wakeAudioCtx || new Ctx();
-    wakeAudioCtx.resume?.();
-    const t0 = wakeAudioCtx.currentTime;
-    [880, 1320].forEach((freq, i) => {
-      const osc = wakeAudioCtx.createOscillator();
-      const gain = wakeAudioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, t0 + i * 0.12);
-      gain.gain.exponentialRampToValueAtTime(0.18, t0 + i * 0.12 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.12 + 0.11);
-      osc.connect(gain).connect(wakeAudioCtx.destination);
-      osc.start(t0 + i * 0.12);
-      osc.stop(t0 + i * 0.12 + 0.12);
-    });
-  } catch {
-    // تجاهل
-  }
-}
-
-function armWake() {
-  wakeArmedUntil = Date.now() + WAKE_ARM_MS;
-  clearTimeout(wakeArmTimer);
-  wakeArmTimer = setTimeout(() => {
-    wakeArmedUntil = 0;
-    updateMicHint();
-  }, WAKE_ARM_MS);
-  updateMicHint();
-}
-
-function handleWakeHeard(heard) {
-  const parsed = splitWakeWord(heard);
-  if (parsed) {
-    wakeArmedUntil = 0;
-    clearTimeout(wakeArmTimer);
-    if (parsed.command) {
-      if (!state.processing) handleUserCommand(parsed.command);
-    } else {
-      // كلمة التنبيه وحدها: صفير قصير ثم انتظر الأمر التالي
-      armWake();
-      wakeBeep();
-      setBubble(heard.trim(), t('نعم؟ تفضّل بالأمر.', 'Yes? Say your command.'));
-      toast(t(`أنا أسمعك… قل أمرك الآن`, 'I am listening… say your command now'));
-    }
-    return;
-  }
-  if (wakeArmedUntil && Date.now() <= wakeArmedUntil) {
-    wakeArmedUntil = 0;
-    clearTimeout(wakeArmTimer);
-    const command = heard.trim();
-    if (command && !state.processing) handleUserCommand(command);
-    else updateMicHint();
-  }
-}
-
-function startWake() {
-  if (!wakeSupported() || wakeRec) return;
-  let rec;
-  try {
-    rec = new SpeechRecognitionCtor();
-  } catch {
-    return;
-  }
-  wakeRec = rec;
-  rec.lang = isEn() ? 'en-US' : 'ar-SA';
-  rec.continuous = true;
-  rec.interimResults = false;
-  rec.maxAlternatives = 1;
-  rec.onstart = () => {};
-  rec.onresult = (event) => {
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      if (!event.results[i].isFinal) continue;
-      const heard = event.results[i][0]?.transcript || '';
-      if (heard.trim()) handleWakeHeard(heard);
-    }
-  };
-  rec.onerror = (event) => {
-    const code = event.error || '';
-    if (code === 'not-allowed' || code === 'service-not-allowed') {
-      wakeEnabled = false;
-      localStorage.setItem(KEYS.wake, '0');
-      wakeRec = null;
-      updateWakeUI();
-      toast(t('لم يُسمح بالميكروفون لكلمة التنبيه. اسمح بالوصول ثم فعّلها مرة أخرى.', 'Microphone access for the wake word is not allowed. Allow it and turn it on again.'));
-    } else if (code === 'audio-capture') {
-      wakeEnabled = false;
-      localStorage.setItem(KEYS.wake, '0');
-      wakeRec = null;
-      updateWakeUI();
-      toast(t('لا يوجد ميكروفون متاح لكلمة التنبيه.', 'No microphone is available for the wake word.'));
-    }
-  };
-  rec.onend = () => {
-    if (wakeRec === rec) wakeRec = null;
-    if (wakeEnabled && !wakePaused && !state.listening) resumeWake(700);
-  };
-  try {
-    rec.start();
-  } catch {
-    wakeRec = null;
-  }
-}
-
-function stopWake() {
-  clearTimeout(wakeRestartTimer);
-  const rec = wakeRec;
-  wakeRec = null;
-  try {
-    rec?.stop();
-  } catch {
-    // تجاهل
-  }
-}
-
-function resumeWake(delay = 500) {
-  if (!wakeEnabled || !wakeSupported()) return;
-  clearTimeout(wakeRestartTimer);
-  wakeRestartTimer = setTimeout(() => {
-    if (wakeEnabled && !wakePaused && !wakeRec && !state.listening) startWake();
-  }, delay);
-}
-
-function updateWakeUI() {
-  if (!wakeBtn) return;
-  wakeBtn.hidden = !wakeSupported();
-  wakeBtn.classList.toggle('on', wakeEnabled);
-  wakeBtn.setAttribute('aria-pressed', String(wakeEnabled));
-  wakeBtn.title = wakeEnabled
-    ? t(`«${WAKE_WORD}» مفعّلة — اضغط للإيقاف`, `"${WAKE_WORD_EN}" is on — tap to stop`)
-    : t(`تشغيل «${WAKE_WORD}»`, `Turn on "${WAKE_WORD_EN}"`);
-  updateMicHint();
-}
-
-function setWakeEnabled(on, silent) {
-  wakeEnabled = Boolean(on);
-  localStorage.setItem(KEYS.wake, wakeEnabled ? '1' : '0');
-  if (wakeEnabled) {
-    unlockSpeech();
-    if (state.listening) stopListening();
-    wakePaused = false;
-    startWake();
-  } else {
-    wakePaused = false;
-    wakeArmedUntil = 0;
-    clearTimeout(wakeArmTimer);
-    stopWake();
-  }
-  updateWakeUI();
-  if (!silent) {
-    toast(
-      wakeEnabled
-        ? t(`«${WAKE_WORD}» مفعّلة: قل «${WAKE_WORD}» ثم أمرك`, `"${WAKE_WORD_EN}" is on: say "${WAKE_WORD_EN}" then your command`)
-        : t(`تم إيقاف «${WAKE_WORD}»`, `"${WAKE_WORD_EN}" is off`),
-    );
-  }
-}
-if (wakeBtn) {
-  wakeBtn.addEventListener('click', () => setWakeEnabled(!wakeEnabled));
 }
 
 function setListeningUI(on) {
@@ -1207,16 +991,11 @@ function startListening() {
     if (recognition === rec) recognition = null;
     setListeningUI(false);
     aiState.textContent = '';
-    // استئناف استماع كلمة التنبيه بعد انتهاء الاستماع اليدوي
-    wakePaused = false;
-    resumeWake();
     if (recognitionFailed) {
       if (userEl.textContent === listeningLabel()) userEl.textContent = '';
       return;
     }
-    // إن قال المستخدم «سينكو» مع الأمر داخل الاستماع اليدوي نحذف كلمة التنبيه
-    const parsedWake = splitWakeWord(finalText.trim());
-    const text = parsedWake ? parsedWake.command : finalText.trim();
+    const text = finalText.trim();
     if (text) {
       handleUserCommand(text);
     } else {
@@ -1229,8 +1008,6 @@ function startListening() {
     rec.start();
   } catch {
     recognition = null;
-    wakePaused = false;
-    resumeWake();
     aiEl.textContent = t('تعذّر بدء الاستماع. حاول مرة أخرى.', 'Could not start listening. Try again.');
   }
 }
@@ -1248,11 +1025,6 @@ micBtn.addEventListener('click', () => {
   if (state.processing) {
     toast(t('انتظر لحظة...', 'Please wait...'));
     return;
-  }
-  // إيقاف استماع كلمة التنبيه مؤقتاً أثناء الاستماع اليدوي
-  if (wakeEnabled && wakeRec) {
-    wakePaused = true;
-    stopWake();
   }
   startListening();
 });
@@ -1715,8 +1487,6 @@ const UI_EN = {
   'رمز الدخول (TOKEN)': 'Access token (TOKEN)',
   'اتركه فارغاً إذا لم تضبط TOKEN': 'Leave empty if TOKEN is not set',
   'حفظ وإعادة الاتصال': 'Save and reconnect',
-  'كلمة التنبيه: سينكو': 'Wake word: Sinko',
-  'سينكو': 'Sinko',
   'لوحات ESP32': 'ESP32 boards',
   'لا توجد لوحات ESP32 متصلة بعد': 'No ESP32 boards connected yet',
   'اسم اللوحة': 'Board name',
@@ -1781,7 +1551,6 @@ function applyLanguage() {
   renderBoardSelect();
   renderBoards();
   updateWifiBoardName();
-  updateWakeUI();
   updateEspUI(lastEspUpdate);
   setConnStatus(state.wsStatus);
   updateMicHint();
@@ -1793,11 +1562,6 @@ if (langSelect) {
     lang = langSelect.value === 'en' ? 'en' : 'ar';
     localStorage.setItem(KEYS.lang, lang);
     applyLanguage();
-    // إعادة تشغيل استماع كلمة التنبيه باللغة الجديدة
-    if (wakeEnabled && wakeSupported()) {
-      stopWake();
-      resumeWake(300);
-    }
     toast(t('تم اختيار اللغة العربية', 'English selected'));
   });
 }
@@ -1880,17 +1644,6 @@ function boot() {
   syncPreferences();
   syncHistory();
   registerServiceWorker();
-
-  // استئناف استماع كلمة التنبيه عند أول لمسة بعد فتح الصفحة (المتصفح يحتاج تفاعلاً)
-  if (wakeEnabled && wakeSupported()) {
-    const kick = () => {
-      document.removeEventListener('pointerdown', kick);
-      document.removeEventListener('keydown', kick);
-      if (wakeEnabled && !wakePaused && !wakeRec && !state.listening) startWake();
-    };
-    document.addEventListener('pointerdown', kick);
-    document.addEventListener('keydown', kick);
-  }
 }
 
 boot();

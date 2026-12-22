@@ -1,6 +1,6 @@
 /*
  * ============================================================
- *  المساعد الصوتي «سينكو» — لوحة صوت فقط: ميكروفون + سماعة (بلا ريليه)
+ *  المساعد الصوتي — لوحة صوت فقط: ميكروفون + سماعة (بلا ريليه)
  * ============================================================
  *  المكتبات المطلوبة (من Arduino Library Manager):
  *    - WebSockets        (links2004/arduinoWebSockets)
@@ -12,10 +12,8 @@
  *  كيف يعمل الجهاز الصوتي:
  *    - يسمع باستمرار عبر ميكروفون I2S (INMP441). عند اكتشاف كلام (مستوى الصوت فوق
  *      ضجيج الغرفة) يرسل الصوت عبر WebSocket إلى السيرفر (16kHz، 16-bit، mono).
- *    - السيرفر يحوّل الكلام إلى نص عبر Gemini، ويتحقق من كلمة التنبيه «سينكو»:
- *        * «سينكو شغّل الإضاءة» → ينفّذ الأمر ويرد بصوت.
- *        * «سينكو» وحدها → يرد «نعم؟ تفضّل بالأمر» وينتظر الأمر التالي 12 ثانية.
- *        * كلام بلا «سينكو» (أو خارج الانتظار) → يُتجاهل.
+ *    - السيرفر يحوّل الكلام إلى نص عبر Gemini، ثم ينفّذ الأمر مباشرة ويرد بصوت.
+ *      لا توجد كلمة تنبيه: كل كلام مفهوم يُعتبر أمراً.
  *    - الرد الصوتي: يجلب الجهاز PCM خام من /api/tts?format=pcm ويشغّله عبر
  *      مضخم MAX98357A وسماعة.
  *
@@ -114,7 +112,6 @@
 #define VAD_SILENCE_MS 850UL     // مدة الصمت التي تُنهي التسجيل
 #define VAD_MIN_MS 350UL         // أقصر تسجيل يُرسل للسيرفر
 #define VAD_MAX_MS 5500UL        // أطول تسجيل (يُقطع تلقائياً)
-#define VOICE_ARM_MS 12000UL     // بعد «سينكو» وحدها: مدة انتظار الأمر التالي بلا كلمة تنبيه
 #define VOICE_RESULT_TIMEOUT_MS 50000UL // أقصى انتظار لرد السيرفر بعد إرسال الصوت
 
 // ============================================================
@@ -162,8 +159,6 @@ bool voiceReady = false;
 unsigned long voiceRecStart = 0;
 unsigned long voiceLastLoud = 0;
 unsigned long voiceWaitStart = 0;
-bool voiceArmed = false;
-unsigned long voiceArmedUntil = 0;
 uint8_t voiceLoudChunks = 0;
 float micNoiseFloor = 40.0f;
 float micDc = 0.0f;
@@ -478,18 +473,15 @@ void voiceLoop() {
       Serial.println("[voice] too short — cancelled");
       return;
     }
-    bool armedNow = voiceArmed && (long)(voiceArmedUntil - millis()) > 0;
-    voiceArmed = false;
     JsonDocument doc;
     doc["type"] = "voice_end";
-    doc["armed"] = armedNow;
     doc["lang"] = VOICE_LANG;
     String out;
     serializeJson(doc, out);
     wsClient.sendTXT(out);
     voiceState = VOICE_WAIT_RESULT;
     voiceWaitStart = millis();
-    Serial.printf("[voice] sent %lu ms, armed=%d — waiting result\n", recDur, armedNow ? 1 : 0);
+    Serial.printf("[voice] sent %lu ms — waiting result\n", recDur);
   }
 }
 
@@ -518,16 +510,11 @@ void handleMessage(const String &payload) {
   } else if (strcmp(type, "voice_result") == 0) {
     // نتيجة الجهاز الصوتي من السيرفر
     bool ok = doc["ok"] | false;
-    bool armed = doc["armed"] | false;
     const char *heard = doc["heard"] | "";
     const char *reply = doc["reply"] | "";
     const char *errText = doc["error"] | "";
     if (voiceState == VOICE_WAIT_RESULT) voiceState = VOICE_IDLE;
-    Serial.printf("[voice] result ok=%d armed=%d heard=%s reply=%s error=%s\n", ok ? 1 : 0, armed ? 1 : 0, heard, reply, errText);
-    if (armed) {
-      voiceArmed = true;
-      voiceArmedUntil = millis() + VOICE_ARM_MS;
-    }
+    Serial.printf("[voice] result ok=%d heard=%s reply=%s error=%s\n", ok ? 1 : 0, heard, reply, errText);
     if (ok && reply[0]) {
       pendingReply = String(reply);
     } else if (!ok) {

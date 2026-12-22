@@ -263,7 +263,7 @@ function buildSystemPrompt({ labels, prefs, board, lang }) {
     : '- لا توجد تفضيلات محفوظة.';
 
   return [
-    'أنت "المساعد الصوتي" واسمك «سينكو»، مساعد صوتي عربي ذكي. تتحكم في ريليه واحد عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
+    'أنت "المساعد الصوتي»، مساعد صوتي عربي ذكي. تتحكم في ريليه واحد عبر لوحة ESP32 ويمكنك الإجابة على أسئلة عامة (معلومات، وقت، حساب، نصائح) باختصار.',
     lang === 'en'
       ? 'The user is using English. Understand English commands and always reply in English, very short (one or two sentences), suitable for speech.'
       : 'أجب دائماً بالعربية، برد قصير جداً (جملة أو جملتان) مناسب للنطق الصوتي.',
@@ -1225,8 +1225,6 @@ app.get('/api/tts', requireAuth, async (req, res) => {
 // ============================================================
 // الجهاز الصوتي المستقل: التعرف على الكلام (Gemini) + تنفيذ الأمر
 // ============================================================
-// كلمة التنبيه «سينكو» في بداية الجملة أو وحدها (بعد تطبيع النص العربي)
-const VOICE_WAKE_RE = /(?:^|\s)(?:يا\s+|هي\s+|هيي\s+)?(?:سين\s*كو?|سن\s*كو?|سين\s*قو?|سن\s*قو?|صن\s*كو?|سين\s*ك|sinko?|senko?|seenko?|synko?|sinku?)(?=\s|$)/i;
 const VOICE_MAX_PCM_BYTES = 6 * 16000 * 2; // 6 ثوانٍ كحد أقصى للتسجيل
 
 function pcmToWav(pcm, sampleRate = 16000) {
@@ -1256,7 +1254,7 @@ async function transcribeAudio(wav) {
         parts: [
           { inline_data: { mime_type: 'audio/wav', data: wav.toString('base64') } },
           {
-            text: 'انسخ الكلام المفهوم في هذا التسجيل الصوتي حرفياً كما قيل (عربية أو إنجليزية). إذا سمعت كلمة التنبيه فاكتبها «سينكو». أعد النص فقط بدون شرح أو علامات اقتباس. إذا لم يوجد كلام مفهوم أعد كلمة: فراغ',
+            text: 'انسخ الكلام المفهوم في هذا التسجيل الصوتي حرفياً كما قيل (عربية أو إنجليزية). أعد النص فقط بدون شرح أو علامات اقتباس. إذا لم يوجد كلام مفهوم أعد كلمة: فراغ',
           },
         ],
       },
@@ -1281,16 +1279,6 @@ async function transcribeAudio(wav) {
     .replace(/^["'«»\s]+|["'«»\s]+$/g, '');
   if (/^(?:فراغ|\(فراغ\)|لا يوجد|none|empty)$/i.test(text)) return '';
   return text.slice(0, 300);
-}
-
-// إرجاع { command } إذا وُجدت كلمة التنبيه، command فارغة إن قيلت وحدها
-function splitVoiceWake(raw) {
-  const norm = normalizeArabic(raw);
-  const m = norm.match(VOICE_WAKE_RE);
-  if (!m) return null;
-  const before = norm.slice(0, m.index);
-  const after = norm.slice(m.index + m[0].length);
-  return { command: `${before} ${after}`.replace(/\s+/g, ' ').trim() };
 }
 
 // تنفيذ أوامر الريليه على لوحة الريليه المنفصلة (نفس مسار أوامر الهاتف)
@@ -1321,7 +1309,7 @@ function applyBoardActions(actions, board) {
   if (changed) broadcastState();
 }
 
-async function handleVoiceUtterance(wav, { device, armed, lang }) {
+async function handleVoiceUtterance(wav, { device, lang }) {
   let heard = '';
   try {
     heard = await transcribeAudio(wav);
@@ -1329,23 +1317,8 @@ async function handleVoiceUtterance(wav, { device, armed, lang }) {
     console.warn('[voice] فشل التعرف على الصوت:', err.message);
     return { ok: false, error: 'تعذر التعرف على الصوت الآن' };
   }
-  if (!heard) return { ok: true, ignored: true, heard: '' };
-
-  const parsed = splitVoiceWake(heard);
-  let command = '';
-  if (parsed) command = parsed.command;
-  else if (armed) command = heard.trim();
-  else return { ok: true, ignored: true, heard };
-
-  if (!command) {
-    // كلمة التنبيه وحدها: الجهاز ينتظر الأمر التالي دون إعادة كلمة التنبيه
-    return {
-      ok: true,
-      armed: true,
-      heard,
-      reply: lang === 'en' ? 'Yes? Go ahead.' : 'نعم؟ تفضّل بالأمر.',
-    };
-  }
+  const command = heard.trim();
+  if (!command) return { ok: true, ignored: true, heard: '' };
 
   const out = await runAssistant({ text: command, board: device, lang });
   if (out.status !== 200 || !out.body?.ok) {
@@ -1353,7 +1326,7 @@ async function handleVoiceUtterance(wav, { device, armed, lang }) {
   }
   const actions = Array.isArray(out.body.actions) ? out.body.actions : out.body.action ? [out.body.action] : [];
   applyBoardActions(actions, device);
-  return { ok: true, heard, command, reply: out.body.reply || '', actions, armed: false };
+  return { ok: true, heard, command, reply: out.body.reply || '', actions };
 }
 
 app.use('/api', (req, res) => {
@@ -1621,7 +1594,6 @@ wss.on('connection', (ws) => {
     if (msg.type === 'voice_end') {
       const session = ws.voice;
       ws.voice = null;
-      const armed = Boolean(msg.armed);
       const lang = msg.lang === 'en' ? 'en' : 'ar';
       const pcm = session ? Buffer.concat(session.chunks) : Buffer.alloc(0);
       const reply = (payload) => {
@@ -1631,7 +1603,7 @@ wss.on('connection', (ws) => {
       if (ws.voiceBusy) return reply({ ok: false, error: 'الجهاز مشغول بطلب سابق' });
       ws.voiceBusy = true;
       const targetBoard = resolveVoiceBoard(ws);
-      handleVoiceUtterance(pcmToWav(pcm), { device: targetBoard, armed, lang })
+      handleVoiceUtterance(pcmToWav(pcm), { device: targetBoard, lang })
         .then(reply)
         .catch((err) => {
           console.warn('[voice] خطأ في معالجة الصوت:', err.message);
