@@ -121,6 +121,9 @@
 String deviceId = "esp32";
 String apName = "RelaySetup-esp32";
 
+// تعريف مسبق: تُستخدم في playVoiceReply قبل تعريفها
+String serverHost();
+
 String makeAutoDeviceId() {
   uint8_t mac[6] = {0};
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
