@@ -51,7 +51,7 @@
 #define WIFI_SSID ""                // اسم شبكة الواي فاي (2.4GHz) — الطريقة الأسهل
 #define WIFI_PASS ""                // كلمة مرور الواي فاي
 #define WIFI_AP_PASSWORD "relay1234"
-#define WIFI_PORTAL_TIMEOUT_S 180   // مدة فتح شبكة الإعداد بالثواني (0 = بدون حد)
+#define WIFI_PORTAL_TIMEOUT_S 0     // 0 = شبكة الإعداد تبقى مفتوحة دائماً حتى يتم ضبط الواي فاي
 #define WIFI_BOOT_PIN 0             // زر BOOT على اللوحة
 #define WIFI_BOOT_HOLD_MS 3000UL    // أمسك زر BOOT عند التشغيل 3 ثوانٍ لمسح شبكة الواي فاي المحفوظة
 
