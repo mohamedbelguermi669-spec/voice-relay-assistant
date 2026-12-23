@@ -947,8 +947,8 @@ function cacheTts(key, buf) {
   ttsCache.set(key, buf);
 }
 
-const TTS_VOICE_AR = String(process.env.TTS_VOICE_AR || 'ar-DZ-AminaNeural').trim();
-const TTS_VOICE_EN = String(process.env.TTS_VOICE_EN || 'en-US-JennyNeural').trim();
+const TTS_VOICE_AR = String(process.env.TTS_VOICE_AR || 'ar-DZ-IsmaelNeural').trim();
+const TTS_VOICE_EN = String(process.env.TTS_VOICE_EN || 'en-US-GuyNeural').trim();
 
 async function synthesizeEdgeTTS(text, pitch, rate, lang = 'ar') {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
