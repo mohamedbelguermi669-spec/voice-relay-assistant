@@ -1170,6 +1170,19 @@ html[dir='ltr'] #settingsBtn {
   border: 1px solid rgba(255, 77, 94, 0.25);
 }
 
+.ble-setup {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ble-setup .modal-desc {
+  margin: 0;
+}
+
 .modal-actions {
   display: flex;
   justify-content: flex-end;

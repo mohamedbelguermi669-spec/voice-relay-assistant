@@ -36,6 +36,10 @@
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
 
 // ============================================================
 // 1) إعدادات الواي فاي — عبر الهاتف (WiFiManager)
@@ -54,6 +58,18 @@
 #define WIFI_PORTAL_TIMEOUT_S 0     // 0 = شبكة الإعداد تبقى مفتوحة دائماً حتى يتم ضبط الواي فاي
 #define WIFI_BOOT_PIN 0             // زر BOOT على اللوحة
 #define WIFI_BOOT_HOLD_MS 3000UL    // أمسك زر BOOT عند التشغيل 3 ثوانٍ لمسح شبكة الواي فاي المحفوظة
+
+// ============================================================
+// إعداد الواي فاي من الموقع عبر البلوتوث (Web Bluetooth)
+// ============================================================
+// الموقع (Chrome على أندرويد أو الكمبيوتر) يتصل باللوحة بالبلوتوث
+// ويرسل اسم الشبكة وكلمة مرورها حتى قبل أن تعرف اللوحة أي واي فاي.
+// الاسم الذي يظهر في قائمة الموقع: RelaySetup-<معرّف اللوحة>
+#define BLE_PROVISIONING 1
+#define BLE_WAIT_MS 180000UL       // كم تنتظر اللوحة إعداد الواي فاي من الموقع قبل فتح شبكة الإعداد
+#define BLE_SERVICE_UUID "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+#define BLE_RX_UUID      "6e400002-b5a3-f393-e0a9-e50e24dcca9e"  // الموقع يكتب هنا
+#define BLE_TX_UUID      "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  // اللوحة ترسل النتيجة هنا
 
 // ============================================================
 // 2) إعدادات السيرفر — عدّل هنا
@@ -115,6 +131,16 @@ String newWifiSsid = "";
 String newWifiPass = "";
 bool wifiChangePending = false;
 unsigned long wifiChangeAt = 0;
+
+// حالة البلوتوث (إعداد الواي فاي من الموقع قبل وجود شبكة)
+BLECharacteristic *bleRx = nullptr;
+BLECharacteristic *bleTx = nullptr;
+bool bleConnected = false;
+bool bleBusy = false;
+bool bleWifiPending = false;
+String bleRxBuffer = "";
+char bleSsid[33] = {0};
+char blePass[64] = {0};
 
 // ============================================================
 // التحكم في الريليهات والحفظ في الفلاش
@@ -444,6 +470,177 @@ void openConfigPortal() {
 }
 
 // ============================================================
+// إعداد الواي فاي من الموقع عبر البلوتوث (BLE)
+// ============================================================
+#if BLE_PROVISIONING
+void bleNotify(const char *status) {
+  if (!bleTx || !bleConnected) return;
+  bleTx->setValue((uint8_t *)status, strlen(status));
+  bleTx->notify();
+  Serial.printf("[BLE] -> %s\n", status);
+}
+
+void bleRestartAdvertising() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  BLEDevice::startAdvertising();
+#else
+  BLEAdvertising *adv = BLEDevice::getAdvertising();
+  if (adv) adv->start();
+#endif
+}
+
+void bleOnConnect() {
+  bleConnected = true;
+  bleRxBuffer = "";
+  Serial.println("[BLE] website connected");
+  bleNotify("ready");
+}
+
+void bleOnDisconnect() {
+  bleConnected = false;
+  bleRxBuffer = "";
+  Serial.println("[BLE] website disconnected");
+  bleRestartAdvertising();
+}
+
+class BleServerCallbacks : public BLEServerCallbacks {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  void onConnect(BLEServer *srv, esp_ble_gatts_cb_param_t *param) { bleOnConnect(); }
+  void onDisconnect(BLEServer *srv, esp_ble_gatts_cb_param_t *param) { bleOnDisconnect(); }
+#else
+  void onConnect(BLEServer *srv) { bleOnConnect(); }
+  void onDisconnect(BLEServer *srv) { bleOnDisconnect(); }
+#endif
+};
+
+// يستقبل بيانات الشبكة من الموقع (JSON على أجزاء صغيرة) ثم يتصل بها
+void bleOnWrite() {
+  if (!bleRx) return;
+  std::string value = bleRx->getValue();
+  bleRxBuffer += value.c_str();
+  if (bleRxBuffer.length() > 400) bleRxBuffer = "";
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, bleRxBuffer);
+  if (err) return;  // لم يكتمل JSON بعد — انتظر الجزء التالي
+  bleRxBuffer = "";
+  const char *ssid = doc["ssid"] | "";
+  const char *pass = doc["password"] | "";
+  if (strlen(ssid) == 0 || strlen(ssid) > 32 || strlen(pass) > 63) {
+    Serial.println("[BLE] invalid wifi data");
+    bleNotify("error");
+    return;
+  }
+  if (bleBusy) {
+    bleNotify("busy");
+    return;
+  }
+  strlcpy(bleSsid, ssid, sizeof(bleSsid));
+  strlcpy(blePass, pass, sizeof(blePass));
+  bleWifiPending = true;
+  Serial.printf("[BLE] wifi received: ssid=\"%s\"\n", bleSsid);
+}
+
+class BleRxCallbacks : public BLECharacteristicCallbacks {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  void onWrite(BLECharacteristic *c, esp_ble_gatts_cb_param_t *param) { bleOnWrite(); }
+#else
+  void onWrite(BLECharacteristic *c) { bleOnWrite(); }
+#endif
+};
+
+void startBleProvisioning() {
+  BLEDevice::init(apName.c_str());
+  BLEServer *srv = BLEDevice::createServer();
+  srv->setCallbacks(new BleServerCallbacks());
+  BLEService *svc = srv->createService(BLE_SERVICE_UUID);
+
+  bleRx = svc->createCharacteristic(BLE_RX_UUID, BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  bleRx->setCallbacks(new BleRxCallbacks());
+
+  bleTx = svc->createCharacteristic(BLE_TX_UUID, BLECharacteristic::PROPERTY_NOTIFY | BLECharacteristic::PROPERTY_READ);
+  bleTx->addDescriptor(new BLE2902());
+
+  svc->start();
+
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && (ESP_ARDUINO_VERSION_MAJOR >= 3)
+  BLEAdvertisementData adv;
+  adv.setCompleteServices(BLEUUID(BLE_SERVICE_UUID));
+  BLEAdvertisementData scan;
+  scan.setName(apName.c_str());
+  BLEDevice::setAdvertisementData(adv);
+  BLEDevice::setScanResponseData(scan);
+  BLEDevice::startAdvertising();
+#else
+  BLEAdvertising *adv = BLEDevice::getAdvertising();
+  adv->addServiceUUID(BLE_SERVICE_UUID);
+  adv->setScanResponse(true);
+  adv->start();
+#endif
+  Serial.printf("[BLE] ready — name in website list: %s\n", apName.c_str());
+}
+
+// يتصل بالشبكة التي أرسلها الموقع عبر البلوتوث ويخبر الموقع بالنتيجة
+bool bleConnectWifi(const String &ssid, const String &pass) {
+  bleBusy = true;
+  bleNotify("connecting");
+  Serial.printf("[WiFi] switching to \"%s\" (from Bluetooth) ...\n", ssid.c_str());
+  wsClient.disconnect();
+  wsStarted = false;
+  wifiRetries = 0;
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(true, false);
+  delay(200);
+  WiFi.mode(WIFI_STA);
+  delay(100);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 20000UL) {
+    int st = (int)WiFi.status();
+    if (st == (int)WL_CONNECT_FAILED || st == (int)WL_NO_SSID_AVAIL) break;
+    delay(250);
+  }
+  bool ok = (WiFi.status() == WL_CONNECTED);
+  WiFi.setAutoReconnect(true);
+  bleBusy = false;
+  lastWifiTry = millis();
+  if (ok) {
+    Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
+    bleNotify("connected");
+  } else {
+    Serial.printf("[WiFi] Bluetooth connect failed, status=%d (%s)\n", (int)WiFi.status(), wifiStatusText((int)WiFi.status()));
+    bleNotify("failed");
+  }
+  return ok;
+}
+
+// ينتظر الشبكة من الموقع عبر البلوتوث، وإن لم تصل يفتح شبكة الإعداد للهاتف
+void wifiProvisioningWait() {
+  Serial.printf("[WiFi] waiting for Wi-Fi from the website via Bluetooth (%lu s), or join \"%s\" ...\n", BLE_WAIT_MS / 1000UL, apName.c_str());
+  unsigned long t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < BLE_WAIT_MS) {
+    if (bleWifiPending) {
+      bleWifiPending = false;
+      String ssid = bleSsid;
+      String pass = blePass;
+      bleSsid[0] = 0;
+      blePass[0] = 0;
+      bleConnectWifi(ssid, pass);
+      t0 = millis();
+    }
+    delay(20);
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[WiFi] no Wi-Fi received via Bluetooth — opening setup portal");
+    openConfigPortal();
+    if (WiFi.status() != WL_CONNECTED) {
+      delay(1000);
+      ESP.restart();
+    }
+  }
+}
+#endif
+
+// ============================================================
 // setup
 // ============================================================
 void setup() {
@@ -482,6 +679,9 @@ void setup() {
 
   wifiSetupRadio();
   WiFi.onEvent(onWifiEvent);
+#if BLE_PROVISIONING
+  startBleProvisioning();
+#endif
 
   wm.setDarkMode(true);
   wm.setTitle("Relay Setup");
@@ -528,12 +728,24 @@ void setup() {
       }
     }
   } else {
-    // بلا اسم شبكة في الكود: WiFiManager (الشبكة المحفوظة أو شبكة الإعداد للهاتف)
-    Serial.printf("[WiFi] connecting to saved network, or opening setup AP \"%s\" ...\n", apName.c_str());
-    if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
-      Serial.println("[WiFi] setup portal timed out with no connection — restarting");
-      delay(1000);
-      ESP.restart();
+    // بلا اسم شبكة في الكود:
+    // 1) جرّب الشبكة المحفوظة في الفلاش
+    // 2) انتظر إعداد الواي فاي من الموقع عبر البلوتوث
+    // 3) إن لم يصل شيء افتح شبكة الإعداد للهاتف
+    Serial.printf("[WiFi] trying saved network, else Bluetooth setup from website \"%s\" ...\n", apName.c_str());
+    WiFi.begin();
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000UL) delay(250);
+    if (WiFi.status() != WL_CONNECTED) {
+#if BLE_PROVISIONING
+      wifiProvisioningWait();
+#else
+      if (!wm.autoConnect(apName.c_str(), WIFI_AP_PASSWORD)) {
+        Serial.println("[WiFi] setup portal timed out with no connection — restarting");
+        delay(1000);
+        ESP.restart();
+      }
+#endif
     }
   }
   Serial.printf("[WiFi] connected to %s, IP: %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
@@ -544,6 +756,18 @@ void setup() {
 // loop
 // ============================================================
 void loop() {
+#if BLE_PROVISIONING
+  // تغيير الواي فاي من الموقع عبر البلوتوث
+  if (bleWifiPending) {
+    bleWifiPending = false;
+    String bleS = bleSsid;
+    String bleP = blePass;
+    bleSsid[0] = 0;
+    blePass[0] = 0;
+    bleConnectWifi(bleS, bleP);
+  }
+#endif
+
   // تطبيق تغيير الشبكة القادم من الموقع
   if (wifiChangePending && (long)(millis() - wifiChangeAt) >= 0) {
     wifiChangePending = false;

@@ -77,6 +77,8 @@ const wifiStatus = $('wifiStatus');
 const wifiSsidInput = $('wifiSsidInput');
 const wifiPassInput = $('wifiPassInput');
 const wifiSendBtn = $('wifiSendBtn');
+const bleConnectBtn = $('bleConnectBtn');
+const bleStatus = $('bleStatus');
 const toastEl = $('toast');
 
 // في تطبيق أندرويد (Capacitor) نستخدم الإضافة الأصلية SpeechPlugin،
@@ -1387,19 +1389,20 @@ function openWifiModal() {
   wifiSsidInput.value = '';
   wifiPassInput.value = '';
   showWifiStatus('', true);
+  showBleStatus('', true);
   updateWifiBoardName();
   openModal(wifiModal);
 }
 
 wifiBtn.addEventListener('click', openWifiModal);
 
-wifiSendBtn.addEventListener('click', () => {
+function readWifiInputs() {
   const ssid = wifiSsidInput.value.trim();
   const password = wifiPassInput.value;
   if (!ssid) {
     showWifiStatus(t('أدخل اسم الشبكة الجديدة', 'Enter the new network name'), false);
     wifiSsidInput.focus();
-    return;
+    return null;
   }
   if (password.length > 0 && password.length < 8) {
     showWifiStatus(
@@ -1409,8 +1412,15 @@ wifiSendBtn.addEventListener('click', () => {
       ),
       false,
     );
-    return;
+    return null;
   }
+  return { ssid, password };
+}
+
+wifiSendBtn.addEventListener('click', () => {
+  const data = readWifiInputs();
+  if (!data) return;
+  const { ssid, password } = data;
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     showWifiStatus(t('غير متصل بالسيرفر. انتظر عودة الاتصال ثم أعد المحاولة.', 'Not connected to the server. Wait for reconnection and try again.'), false);
     return;
@@ -1425,6 +1435,122 @@ wifiSendBtn.addEventListener('click', () => {
 
 wifiPassInput.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') wifiSendBtn.click();
+});
+
+// ============================================================
+// إعداد الواي فاي من الموقع عبر البلوتوث (Web Bluetooth)
+// للوحة الجديدة التي لم تعرف أي شبكة واي فاي بعد
+// ============================================================
+const BLE_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const BLE_TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+let bleDevice = null;
+
+function showBleStatus(message, ok) {
+  bleStatus.textContent = message || '';
+  bleStatus.hidden = !message;
+  bleStatus.className = ok ? 'form-status ok' : 'form-status err';
+}
+
+function disconnectBle() {
+  try {
+    if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
+  } catch (err) {
+    // تجاهل
+  }
+  bleDevice = null;
+}
+
+bleConnectBtn.addEventListener('click', async () => {
+  const data = readWifiInputs();
+  if (!data) return;
+  if (!navigator.bluetooth) {
+    showBleStatus(
+      t(
+        'هذا المتصفح لا يدعم البلوتوث للمواقع. استخدم Chrome على أندرويد أو الكمبيوتر، أو اتصل بشبكة الإعداد RelaySetup-… من الهاتف.',
+        'This browser does not support Bluetooth for websites. Use Chrome on Android or desktop, or join the RelaySetup-… setup network from the phone.',
+      ),
+      false,
+    );
+    return;
+  }
+  bleConnectBtn.disabled = true;
+  showBleStatus(t('جارٍ البحث عن اللوحة...', 'Looking for the board...'), true);
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'RelaySetup-' }],
+      optionalServices: [BLE_SERVICE_UUID],
+    });
+    bleDevice = device;
+    device.addEventListener('gattserverdisconnected', () => {
+      bleDevice = null;
+    });
+
+    showBleStatus(t('جارٍ الاتصال باللوحة...', 'Connecting to the board...'), true);
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(BLE_SERVICE_UUID);
+    const rx = await service.getCharacteristic(BLE_RX_UUID);
+    const tx = await service.getCharacteristic(BLE_TX_UUID);
+
+    let finished = false;
+    let timer = null;
+    const finish = (message, ok) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearTimeout(timer);
+      showBleStatus(message, ok);
+      if (ok) {
+        toast(message);
+        closeModal(wifiModal);
+      }
+      disconnectBle();
+    };
+
+    await tx.startNotifications();
+    tx.addEventListener('characteristicvaluechanged', (event) => {
+      const status = new TextDecoder().decode(event.target.value);
+      if (status === 'connecting') {
+        showBleStatus(t('جارٍ الاتصال بشبكتك...', 'Connecting to your network...'), true);
+      } else if (status === 'connected') {
+        finish(
+          t('تم! اللوحة اتصلت بشبكتك وستظهر في الموقع بعد ثوانٍ.', 'Done! The board joined your network and will appear on the site in a few seconds.'),
+          true,
+        );
+      } else if (status === 'failed') {
+        finish(
+          t(
+            'فشل الاتصال بالشبكة. تحقق من الاسم (2.4GHz) وكلمة المرور.',
+            'Could not join the network. Check the network name (2.4GHz) and password.',
+          ),
+          false,
+        );
+      } else if (status === 'error') {
+        finish(t('بيانات الشبكة غير صحيحة.', 'The network data is not valid.'), false);
+      }
+    });
+
+    timer = setTimeout(() => {
+      finish(t('انتهت المهلة. تأكد من تشغيل اللوحة وحاول مرة أخرى.', 'Timed out. Make sure the board is on and try again.'), false);
+    }, 45000);
+
+    // إرسال البيانات على أجزاء صغيرة (18 بايت) لأن البلوتوث يحدّ حجم الرسالة
+    const payload = new TextEncoder().encode(JSON.stringify(data));
+    for (let i = 0; i < payload.length; i += 18) {
+      const chunk = payload.slice(i, i + 18);
+      if (rx.writeValueWithResponse) await rx.writeValueWithResponse(chunk);
+      else await rx.writeValue(chunk);
+    }
+    wifiPassInput.value = '';
+  } catch (err) {
+    if (err && err.name === 'NotFoundError') {
+      showBleStatus(t('لم يتم اختيار اللوحة.', 'No board was selected.'), false);
+    } else {
+      showBleStatus(t('تعذّر الاتصال بالبلوتوث: ', 'Bluetooth connection failed: ') + (err && err.message ? err.message : ''), false);
+    }
+    disconnectBle();
+  } finally {
+    bleConnectBtn.disabled = false;
+  }
 });
 
 // ============================================================
