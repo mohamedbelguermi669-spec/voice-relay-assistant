@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 820" width="1120" height="820" font-family="Segoe UI, Tahoma, Arial, sans-serif">
+  <!-- الخلفية -->
+  <rect x="0" y="0" width="1120" height="820" fill="#0f1419"/>
+
+  <!-- العنوان -->
+  <text x="560" y="38" text-anchor="middle" fill="#e6edf3" font-size="24" font-weight="bold" direction="rtl">مخطط توصيلات ESP32 — الجهاز الصوتي (بلا ريليه)</text>
+  <text x="560" y="62" text-anchor="middle" fill="#8b98a5" font-size="14" direction="rtl">لوحة ESP32 ذات 38 دبوساً — كل الأسلاك على الجهة اليسرى</text>
+
+  <!-- ================= ESP32 ================= -->
+  <rect x="560" y="90" width="170" height="655" rx="14" fill="#1f2a36" stroke="#5b6b7d" stroke-width="3"/>
+  <text x="645" y="124" text-anchor="middle" fill="#e6edf3" font-size="22" font-weight="bold">ESP32</text>
+  <text x="645" y="146" text-anchor="middle" fill="#8b98a5" font-size="12">WROOM-32</text>
+
+  <g fill="#e6edf3" font-size="15" font-family="Consolas, monospace" text-anchor="start" direction="ltr">
+    <text x="578" y="165">3V3</text>
+    <text x="578" y="345">GPIO32</text>
+    <text x="578" y="375">GPIO33</text>
+    <text x="578" y="405">GPIO25</text>
+    <text x="578" y="435">GPIO26</text>
+    <text x="578" y="465">GPIO27</text>
+    <text x="578" y="495">GPIO14</text>
+    <text x="578" y="555">GND</text>
+    <text x="578" y="705">5V</text>
+  </g>
+  <text x="645" y="778" text-anchor="middle" fill="#8b98a5" font-size="13" direction="rtl">الدبابيس المستخدمة على الجهة اليسرى</text>
+
+  <!-- ================= القطع ================= -->
+
+  <!-- INMP441 -->
+  <rect x="80" y="95" width="200" height="265" rx="12" fill="#16232e" stroke="#3fa7d6" stroke-width="2.5"/>
+  <text x="180" y="125" text-anchor="middle" fill="#3fa7d6" font-size="17" font-weight="bold">INMP441</text>
+  <text x="180" y="143" text-anchor="middle" fill="#8b98a5" font-size="12" direction="rtl">ميكروفون</text>
+  <g fill="#e6edf3" font-size="14" font-family="Consolas, monospace" text-anchor="end" direction="ltr">
+    <text x="262" y="170">VDD</text>
+    <text x="262" y="210">GND</text>
+    <text x="262" y="250">L/R</text>
+    <text x="262" y="285">SCK</text>
+    <text x="262" y="318">WS</text>
+    <text x="262" y="351">SD</text>
+  </g>
+  <text x="180" y="382" text-anchor="middle" fill="#8b98a5" font-size="12" direction="rtl">الطرف L/R إلى الأرضي</text>
+
+  <!-- MAX98357A -->
+  <rect x="80" y="395" width="200" height="205" rx="12" fill="#16232e" stroke="#4caf7a" stroke-width="2.5"/>
+  <text x="180" y="425" text-anchor="middle" fill="#4caf7a" font-size="17" font-weight="bold">MAX98357A</text>
+  <text x="180" y="443" text-anchor="middle" fill="#8b98a5" font-size="12" direction="rtl">مضخم الصوت</text>
+  <g fill="#e6edf3" font-size="14" font-family="Consolas, monospace" text-anchor="end" direction="ltr">
+    <text x="262" y="467">VIN</text>
+    <text x="262" y="500">GND</text>
+    <text x="262" y="530">BCLK</text>
+    <text x="262" y="558">LRC</text>
+    <text x="262" y="586">DIN</text>
+  </g>
+
+  <!-- السماعة -->
+  <rect x="430" y="465" width="100" height="70" rx="10" fill="#16232e" stroke="#4caf7a" stroke-width="2"/>
+  <text x="480" y="495" text-anchor="middle" fill="#4caf7a" font-size="14" direction="rtl">سماعة</text>
+  <text x="480" y="517" text-anchor="middle" fill="#8b98a5" font-size="12">4–8Ω</text>
+  <line x1="280" y1="500" x2="430" y2="500" stroke="#4caf7a" stroke-width="3"/>
+  <circle cx="280" cy="500" r="5" fill="#4caf7a"/>
+  <circle cx="430" cy="500" r="5" fill="#4caf7a"/>
+
+  <!-- ملاحظة: الريليه على لوحة أخرى -->
+  <rect x="760" y="625" width="330" height="120" rx="12" fill="#231b33" stroke="#b388ff" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="925" y="660" text-anchor="middle" fill="#b388ff" font-size="15" font-weight="bold" direction="rtl">الريليه على ESP32 آخر</text>
+  <text x="925" y="690" text-anchor="middle" fill="#e6edf3" font-size="13" direction="rtl">لوحة منفصلة بكود esp32_relays.ino</text>
+  <text x="925" y="714" text-anchor="middle" fill="#8b98a5" font-size="12" direction="rtl">السيرفر يرسل إليها أمر الريليه عبر الإنترنت</text>
+
+  <!-- ================= الأسلاك ================= -->
+  <g fill="none" stroke-width="3.5" stroke-linecap="round">
+    <!-- 3V3 -> INMP VDD -->
+    <path d="M560,160 L280,165" stroke="#ffa726"/>
+    <!-- GND -> INMP GND -->
+    <path d="M560,550 C420,550 420,210 280,205" stroke="#9aa4b2"/>
+    <!-- GND -> MAX GND -->
+    <path d="M560,550 C430,550 430,498 280,495" stroke="#9aa4b2"/>
+    <!-- 5V -> MAX VIN -->
+    <path d="M560,700 C430,700 430,465 280,462" stroke="#ff5252"/>
+    <!-- GPIO32 -> INMP SCK -->
+    <path d="M560,340 C440,340 420,282 280,280" stroke="#3fa7d6"/>
+    <!-- GPIO33 -> INMP WS -->
+    <path d="M560,370 C440,370 420,315 280,313" stroke="#3fa7d6"/>
+    <!-- GPIO25 -> INMP SD -->
+    <path d="M560,400 C440,400 420,348 280,346" stroke="#3fa7d6"/>
+    <!-- GPIO26 -> MAX BCLK -->
+    <path d="M560,430 C440,430 420,527 280,525" stroke="#4caf7a"/>
+    <!-- GPIO27 -> MAX LRC -->
+    <path d="M560,460 C440,460 420,555 280,553" stroke="#4caf7a"/>
+    <!-- GPIO14 -> MAX DIN -->
+    <path d="M560,490 C440,490 420,583 280,581" stroke="#4caf7a"/>
+  </g>
+
+  <!-- نقاط التوصيل على ESP32 -->
+  <g fill="#e6edf3">
+    <circle cx="560" cy="160" r="5"/>
+    <circle cx="560" cy="340" r="5"/>
+    <circle cx="560" cy="370" r="5"/>
+    <circle cx="560" cy="400" r="5"/>
+    <circle cx="560" cy="430" r="5"/>
+    <circle cx="560" cy="460" r="5"/>
+    <circle cx="560" cy="490" r="5"/>
+    <circle cx="560" cy="550" r="5"/>
+    <circle cx="560" cy="700" r="5"/>
+  </g>
+  <!-- نقاط التوصيل على القطع -->
+  <g fill="#e6edf3">
+    <circle cx="280" cy="165" r="4"/>
+    <circle cx="280" cy="205" r="4"/>
+    <circle cx="280" cy="280" r="4"/>
+    <circle cx="280" cy="313" r="4"/>
+    <circle cx="280" cy="346" r="4"/>
+    <circle cx="280" cy="462" r="4"/>
+    <circle cx="280" cy="495" r="4"/>
+    <circle cx="280" cy="525" r="4"/>
+    <circle cx="280" cy="553" r="4"/>
+    <circle cx="280" cy="581" r="4"/>
+  </g>
+
+  <!-- ================= مفتاح الألوان ================= -->
+  <rect x="760" y="120" width="330" height="265" rx="12" fill="#16232e" stroke="#303b47" stroke-width="2"/>
+  <text x="925" y="152" text-anchor="middle" fill="#e6edf3" font-size="16" font-weight="bold" direction="rtl">مفتاح الألوان</text>
+
+  <g font-size="14" fill="#e6edf3">
+    <rect x="775" y="182" width="28" height="8" rx="4" fill="#ff5252"/>
+    <text x="945" y="190" text-anchor="middle" direction="rtl">5V — المضخم فقط</text>
+
+    <rect x="775" y="217" width="28" height="8" rx="4" fill="#ffa726"/>
+    <text x="945" y="225" text-anchor="middle" direction="rtl">3V3 — الميكروفون فقط</text>
+
+    <rect x="775" y="252" width="28" height="8" rx="4" fill="#9aa4b2"/>
+    <text x="945" y="260" text-anchor="middle" direction="rtl">GND — أرضي مشترك</text>
+
+    <rect x="775" y="287" width="28" height="8" rx="4" fill="#3fa7d6"/>
+    <text x="945" y="295" text-anchor="middle" direction="rtl">إشارات الميكروفون</text>
+
+    <rect x="775" y="322" width="28" height="8" rx="4" fill="#4caf7a"/>
+    <text x="945" y="330" text-anchor="middle" direction="rtl">إشارات المضخم والسماعة</text>
+
+    <rect x="775" y="357" width="28" height="8" rx="4" fill="#b388ff"/>
+    <text x="945" y="365" text-anchor="middle" direction="rtl">الريليه على لوحة أخرى</text>
+  </g>
+
+  <!-- تنبيه -->
+  <rect x="760" y="410" width="330" height="180" rx="12" fill="#2a1a10" stroke="#ffa726" stroke-width="2"/>
+  <text x="925" y="442" text-anchor="middle" fill="#ffa726" font-size="15" font-weight="bold" direction="rtl">تنبيه</text>
+  <text x="925" y="472" text-anchor="middle" fill="#e6edf3" font-size="13" direction="rtl">افصل الكهرباء قبل التوصيل</text>
+  <text x="925" y="496" text-anchor="middle" fill="#e6edf3" font-size="13" direction="rtl">الـ L/R في الميكروفون إلى GND</text>
+  <text x="925" y="520" text-anchor="middle" fill="#e6edf3" font-size="13" direction="rtl">أبعد السماعة عن الميكروفون</text>
+  <text x="925" y="544" text-anchor="middle" fill="#e6edf3" font-size="13" direction="rtl">لا تصل وحدة الريليه بهذه اللوحة</text>
+</svg>

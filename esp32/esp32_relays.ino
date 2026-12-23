@@ -70,7 +70,7 @@
 // 3) إعدادات الريليهات — عدّل هنا
 // ============================================================
 #define RELAY_COUNT 1
-const uint8_t RELAY_PINS[RELAY_COUNT] = {4};
+const uint8_t RELAY_PINS[RELAY_COUNT] = {13};
 #define RELAY_ACTIVE_LOW false   // true إذا كانت وحدتك تعمل بمستوى منخفض (LOW = تشغيل)
 
 #define PING_INTERVAL_MS 60000UL // نبضة إبقاء السيرفر مستيقظاً كل 60 ثانية

@@ -22,9 +22,9 @@
  *    - لوحة ESP32 أخرى: تعمل بكود esp32/esp32_relays.ino ومتصلة بوحدة الريليه.
  *      السيرفر يرسل أمر الريليه إلى تلك اللوحة بعد فهم الأمر الصوتي.
  *
- *  التوصيلات (كلها على الجهة اليمنى من لوحة ESP32 ذات 38 دبوساً):
- *    INMP441 (ميكروفون I2S):  VDD→3V3  GND→GND  L/R→GND  SCK→GPIO18  WS→GPIO19  SD→GPIO21
- *    MAX98357A (مضخم I2S):    VIN→5V   GND→GND  BCLK→GPIO23  LRC→GPIO22  DIN→GPIO17
+ *  التوصيلات (كلها على الجهة اليسرى من لوحة ESP32 ذات 38 دبوساً):
+ *    INMP441 (ميكروفون I2S):  VDD→3V3  GND→GND  L/R→GND  SCK→GPIO32  WS→GPIO33  SD→GPIO25
+ *    MAX98357A (مضخم I2S):    VIN→5V   GND→GND  BCLK→GPIO26  LRC→GPIO27  DIN→GPIO14
  *    ملاحظة: L/R في INMP441 يجب أن يكون على GND (القناة اليسرى).
  *
  *  كيف يعمل الاتصال بالسيرفر:
@@ -96,13 +96,13 @@
 // ============================================================
 // 4) إعدادات الصوت — الميكروفون والمضخم والكشف عن الكلام
 // ============================================================
-// كل المنافذ على الجهة اليمنى من لوحة ESP32 (38 دبوساً) لتسهيل التوصيل
-#define MIC_SCK 18               // INMP441 SCK
-#define MIC_WS 19                // INMP441 WS
-#define MIC_SD 21                // INMP441 SD
-#define AMP_BCLK 23              // MAX98357A BCLK
-#define AMP_LRC 22               // MAX98357A LRC
-#define AMP_DIN 17               // MAX98357A DIN
+// كل المنافذ على الجهة اليسرى من لوحة ESP32 (38 دبوساً) لتسهيل التوصيل
+#define MIC_SCK 32               // INMP441 SCK
+#define MIC_WS 33                // INMP441 WS
+#define MIC_SD 25                // INMP441 SD
+#define AMP_BCLK 26              // MAX98357A BCLK
+#define AMP_LRC 27               // MAX98357A LRC
+#define AMP_DIN 14               // MAX98357A DIN
 #define MIC_SAMPLE_RATE 16000    // تردد التسجيل المرسل للسيرفر
 #define AMP_SAMPLE_RATE 24000    // تردد صوت الرد القادم من السيرفر (PCM 24kHz)
 #define MIC_GAIN 4              // تضخيم الميكروفون (ارفعها إذا كان صوتك لا يُلتقط، أو خفّضها إذا كان هناك تشويش)
