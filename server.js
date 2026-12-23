@@ -947,27 +947,45 @@ function cacheTts(key, buf) {
   ttsCache.set(key, buf);
 }
 
+const TTS_VOICE_AR = String(process.env.TTS_VOICE_AR || 'ar-DZ-AminaNeural').trim();
+const TTS_VOICE_EN = String(process.env.TTS_VOICE_EN || 'en-US-JennyNeural').trim();
+
 async function synthesizeEdgeTTS(text, pitch, rate, lang = 'ar') {
   const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
-  const tts = new MsEdgeTTS();
-  const voice = lang === 'en' ? 'en-US-JennyNeural' : 'ar-SA-ZariyahNeural';
-  await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
-  const pitchStr = `${(pitch - 1) * 12 >= 0 ? '+' : ''}${((pitch - 1) * 12).toFixed(1)}st`;
-  const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
-  const chunks = [];
-  await new Promise((resolve, reject) => {
-    audioStream.on('data', (c) => chunks.push(c));
-    audioStream.on('end', resolve);
-    audioStream.on('error', reject);
-  });
-  const buf = Buffer.concat(chunks);
-  if (!buf.length) throw new Error('empty audio');
-  try {
-    tts.close();
-  } catch {
-    // تجاهل
+  const voice = lang === 'en' ? TTS_VOICE_EN : TTS_VOICE_AR;
+  let lastErr;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const tts = new MsEdgeTTS();
+    try {
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
+      const hz = Math.round((pitch - 1) * 50);
+      const pitchStr = `${hz >= 0 ? '+' : ''}${hz}Hz`;
+      const { audioStream } = tts.toStream(text, { pitch: pitchStr, rate });
+      const chunks = [];
+      await new Promise((resolve, reject) => {
+        audioStream.on('data', (c) => chunks.push(c));
+        audioStream.on('end', resolve);
+        audioStream.on('error', reject);
+      });
+      const buf = Buffer.concat(chunks);
+      if (!buf.length) throw new Error('empty audio');
+      try {
+        tts.close();
+      } catch {
+        // تجاهل
+      }
+      return buf;
+    } catch (err) {
+      lastErr = err;
+      try {
+        tts.close();
+      } catch {
+        // تجاهل
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 250));
+    }
   }
-  return buf;
+  throw lastErr || new Error('edge tts failed');
 }
 
 // ---------- TTS للجهاز الصوتي المستقل: صوت PCM خام 24kHz 16-bit mono ----------
@@ -1118,7 +1136,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
 
   // صوت خام للجهاز الصوتي المستقل: format=pcm → PCM 16-bit mono 24kHz
   if (req.query.format === 'pcm') {
-    const pcmKey = `pcm|${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
+    const pcmKey = `pcm|${lang === 'en' ? TTS_VOICE_EN : TTS_VOICE_AR}|${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
     const cachedPcm = ttsPcmCache.get(pcmKey);
     let pcm = cachedPcm;
     let engine = 'cache';
@@ -1142,7 +1160,7 @@ app.get('/api/tts', requireAuth, async (req, res) => {
     return res.send(pcm);
   }
 
-  const cacheKey = `${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
+  const cacheKey = `${lang === 'en' ? TTS_VOICE_EN : TTS_VOICE_AR}|${lang}|${text}|${pitch.toFixed(2)}|${rate.toFixed(2)}`;
   const cached = ttsCache.get(cacheKey);
   if (cached) {
     res.setHeader('Content-Type', 'audio/mpeg');
